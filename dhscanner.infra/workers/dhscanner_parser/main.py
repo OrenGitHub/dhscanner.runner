@@ -110,7 +110,10 @@ class DhscannerParser(AbstractWorker):
         limit: asyncio.Semaphore
     ) -> None:
         async with limit:
-            await self.run_single_ast(session, a, directories, filenames, a.github_url)
+            # go : imports of the module named in go.mod are 1st party , and the
+            # module path is often not the github url ( module example.dev )
+            repo_prefix = a.module_name_resolver or a.github_url
+            await self.run_single_ast(session, a, directories, filenames, repo_prefix)
 
     @typing.override
     async def mark_jobs_finished(self, job_ids: list[str]) -> None:

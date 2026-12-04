@@ -540,6 +540,14 @@ def extract_module_name_from(gomod: pathlib.Path) -> typing.Optional[str]:
                         return parts[1]
     return None
 
+# go.mod is not an uploaded suffix, so it is read here : its module path
+# tells the go parser which imports are 1st party ( `module example.dev` )
+def extract_go_module_name(scan_dirname: pathlib.Path) -> typing.Optional[str]:
+    gomod = scan_dirname / 'go.mod'
+    if not gomod.is_file():
+        return None
+    return extract_module_name_from(gomod)
+
 def extract_github_url_from(scan_dirname: pathlib.Path) -> typing.Optional[str]:
     try:
         extract_github_url = subprocess.run(
@@ -585,12 +593,8 @@ def create_upload_tasks(
     parsed_args: CliArgparse
 ) -> list:
 
-    module_name: typing.Optional[str] = None
     github_url = extract_github_url_from(scan_dirname)
-    for f in files:
-        if f.name == 'go.mod':
-            module_name = extract_module_name_from(scan_dirname / f)
-            break
+    module_name = extract_go_module_name(scan_dirname)
 
     return [
         upload_single_file(
