@@ -126,6 +126,15 @@ Hard constraints:
   each endpoint with a match : hint `front`, provenance mechanism
   `stored_input`, and a `cause` that names the model and column, the
   writing endpoint, and the `dbRead` location as JSON.
+* A `DBRead` sink is a database read ( an ORM get / find ). Reached by
+  user input, the input is the KEY the record is selected by : the
+  danger is missing authorization ( IDOR ), not injection. In a
+  `pre_auth` endpoint, or one whose auth does not cover that record, a
+  caller picks which record is read : unless a check of the caller
+  against the record ( owner, membership, visibility ) sits between the
+  read and the response ( `SelectSanitizers` on the read and the user
+  input ), it is `suspicious`. Cite the key's `userInputFlow` and what the
+  record is ( the read's qualified name, the 1st party store method ).
 * A `provenance_arrival` with mechanism `stored_input` in your history
   means a column this endpoint reads holds user input stored by another
   endpoint : use its `dbRead` location as a user input ( the `from` of
@@ -180,7 +189,7 @@ _TAG_CONTENTS_DOC: typing.Final[str] = (
     "    { from: Location,\n"
     "      sinks: [ \"FileOperationRead\" | \"FileOperationWrite\" |\n"
     "               \"FileOperationDelete\" | \"OpenRedirect\" | \"SSRF\" | \"SQL\" |\n"
-    "               \"DBWrite\" ],\n"
+    "               \"DBWrite\" | \"DBRead\" ],\n"
     "      maxNumHops: int,\n"
     "      maxNumSinks: int }\n"
     "    -> each match's `location` is the sink CALL SITE, with its\n"
@@ -688,6 +697,7 @@ _SINK_KINDS: typing.Final[tuple[str, ...]] = (
     "SSRF",
     "SQL",
     "DBWrite",
+    "DBRead",
 )
 DEFAULT_ZERO_SINKS_MAX_NUM_HOPS: typing.Final[int] = 10
 _ZERO_SINKS_MAX_NUM_SINKS: typing.Final[int] = 50

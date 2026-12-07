@@ -5,6 +5,7 @@ import json
 import time
 import typing
 import asyncio
+import posixpath
 import aiohttp
 import dataclasses
 
@@ -40,6 +41,9 @@ AST_BUILDER_URL = {
 
 # the global names a ruby file defines ( runner #146 )
 RUBY_GLOBALS_URL = 'http://frontrb:3000/to/native/cruby/globals'
+
+# the package, type declarations and imports of a go file
+GO_DECLS_URL = 'http://frontgo:8080/to/native/go/decls'
 
 def _zeitwerk_basename(name: str) -> str:
     '''
@@ -109,7 +113,12 @@ class NativeParser(AbstractWorker):
                 Language.PY: await self._python_fields(files),
                 Language.RB: await self._ruby_fields(session, files, limit)
             }
-            tasks = [self.run_single_file_bounded(session, f, fields.get(f.language, {}), limit) for f in files]
+            # extra form fields per file
+            per_file = await self._go_fields(session, files, limit)
+            tasks = [
+                self.run_single_file_bounded(session, f, fields.get(f.language, {}) | per_file.get(f.original_filename, {}), limit)
+                for f in files
+            ]
             # the metadata rows of the saved native asts, stored at once
             rows = [row for row in await asyncio.gather(*tasks) if row is not None]
             await self.the_storage_guy.save_native_asts_metadata(rows)
@@ -198,6 +207,65 @@ class NativeParser(AbstractWorker):
         if external:
             fields['ruby_external'] = json.dumps(external)
         return fields
+
+    async def _go_fields(
+        self,
+        session: aiohttp.ClientSession,
+        files: list[FileMetadata],
+        limit: asyncio.Semaphore
+    ) -> dict[str, dict[str, str]]:
+        '''
+        The methods of a go type can sit in other files of its package than
+        the type ( `type mailer struct { client *smtp.Client }` in mailer.go,
+        `func (m mailer) Send(..)` in send.go ). The go front reports each
+        file's package, type declarations and imports, and each file is sent
+        the ones of its directory's files of the same package
+        ( `go_siblings` ), which the front appends to it.
+        '''
+        go_files = [f for f in files if f.language == Language.GO]
+        # ( directory, package ) -> the merged declarations
+        packages: dict[tuple[str, str], dict[str, list[typing.Any]]] = {}
+        package_of: dict[str, tuple[str, str]] = {}
+
+        async def collect(f: FileMetadata) -> None:
+            async with limit:
+                found = await self._go_decls_of(session, f)
+            if found is None or not isinstance(found.get('package'), str):
+                return
+            key = (posixpath.dirname(f.original_filename.replace('\\', '/')), found['package'])
+            package_of[f.original_filename] = key
+            merged = packages.setdefault(key, {'types': [], 'names': [], 'imports': []})
+            types, names = found.get('types') or [], found.get('names') or []
+            if isinstance(types, list) and isinstance(names, list) and len(types) == len(names):
+                merged['types'].extend(types)
+                merged['names'].extend(names)
+            if isinstance(imports := found.get('imports'), list):
+                merged['imports'].extend(i for i in imports if i not in merged['imports'])
+
+        await asyncio.gather(*[collect(f) for f in go_files])
+        siblings = {
+            key: json.dumps({'package': key[1], **merged})
+            for key, merged in packages.items() if merged['types']
+        }
+        return {
+            filename: {'go_siblings': siblings[key]}
+            for filename, key in package_of.items() if key in siblings
+        }
+
+    async def _go_decls_of(self, session: aiohttp.ClientSession, f: FileMetadata) -> typing.Optional[dict[str, typing.Any]]:
+        '''what the go front reports of `f`, nothing when it fails'''
+        if (code := await self.read_source_file(f)) is None:
+            return None
+        form = aiohttp.FormData()
+        form.add_field('source', code['source'][1], filename=code['source'][0], content_type='application/octet-stream')
+        try:
+            async with session.post(GO_DECLS_URL, data=form) as response:
+                if response.status != http.HTTPStatus.OK:
+                    return None
+                reported = json.loads(await response.text(errors='replace'))
+        except (aiohttp.ClientError, UnicodeDecodeError, TimeoutError, ValueError):
+            return None
+        return reported if isinstance(reported, dict) else None
 
     async def _ruby_globals_of(self, session: aiohttp.ClientSession, f: FileMetadata) -> RubyGlobals:
         '''what the ruby front reports of `f`, nothing when it fails'''
