@@ -89,6 +89,10 @@ def relevant(filename: pathlib.Path) -> bool:
     if '.test.' in name:
         return False
 
+    # go tests : `foo_test.go` next to `foo.go`
+    if name.endswith('_test.go'):
+        return False
+
     # rails / rspec tests : Discourse has 4.7k of them under spec/ ( #138 )
     if 'spec' in parts or name.endswith('_spec.rb'):
         return False

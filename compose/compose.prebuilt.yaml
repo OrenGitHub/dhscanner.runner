@@ -1,7 +1,7 @@
 services:
 
   parsers:
-    image: orenishdocker/dhscanner-parsers:1.1.77-x64
+    image: orenishdocker/dhscanner-parsers:1.1.78-x64
     networks:
       - dhscanner
 
@@ -16,6 +16,6 @@ services:
       - dhscanner
 
   queryengine:
-    image: orenishdocker/dhscanner-queryengine:1.0.104-x64
+    image: orenishdocker/dhscanner-queryengine:1.0.105-x64
     networks:
       - dhscanner
