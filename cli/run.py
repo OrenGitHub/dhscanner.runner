@@ -154,6 +154,16 @@ def collect_directories_and_filenames(
 
     return directories_list, filenames_list
 
+# a JSONC token : a string ( kept ), a comment ( dropped ), or a comma that
+# only a `}` / `]` follows ( dropped )
+JSONC_TOKEN = re.compile(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?\*/|,(?=\s*(?:/\*.*?\*/\s*|//[^\n]*\s*)*[}\]])', re.DOTALL)
+
+def load_jsonc(text: str) -> typing.Any:
+    """
+    Parse JSON with comments and trailing commas ( tsconfig.json is JSONC ).
+    """
+    return json.loads(JSONC_TOKEN.sub(lambda m: m.group(0) if m.group(0).startswith('"') else '', text))
+
 # pylint: disable=too-many-locals,too-many-branches,too-many-statements
 def resolve_file_mappings(
     scan_dirname: pathlib.Path,
@@ -181,7 +191,7 @@ def resolve_file_mappings(
     for tsconfig in tsconfigs:
         try:
             with tsconfig.open('r', encoding='utf-8') as fh:
-                content = json.load(fh)
+                content = load_jsonc(fh.read())
         except (OSError, json.JSONDecodeError):
             continue
 
@@ -250,6 +260,17 @@ def resolve_file_mappings(
             target_rel = target_rel.lstrip('./')
 
             mappings.append({'from': from_prefix, 'to': target_rel})
+
+        # `import x from 'src/helpers/x'` : a non relative import is also
+        # looked up from baseUrl. Last, so every alias wins over it ; the
+        # parsers keep it only when it names a file of the repo, so a package
+        # import ( 'typeorm' ) stays 3rd party.
+        if 'baseUrl' in compiler_options:
+            try:
+                base_rel = base_dir.relative_to(root).as_posix()
+                mappings.append({'from': '', 'to': '' if base_rel == '.' else base_rel + '/'})
+            except ValueError:
+                pass
 
         if mappings:
             by_tsconfig.append((tsconfig_dir, mappings))
