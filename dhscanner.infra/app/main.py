@@ -77,7 +77,7 @@ def create_handlers(
         return {'job_ids': await coordinator.list_all_job_ids()}
 
     # Operator helper: wipe one job from every store it touches --
-    # Redis status + sidecars, SQLite per-table rows, the shared-volume
+    # Redis status + sidecars, storage metadata rows, the shared-volume
     # directory, AND the postgres logger `logs` rows. The wipe is
     # complete by design so the operator's mental model ("the job is
     # gone") matches every backing store.

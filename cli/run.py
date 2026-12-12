@@ -820,7 +820,7 @@ def do_clear_job_id(
     parsed_args: CliArgparse,
 ) -> None:
     # Operator-mode entry point: ask the server to evict one job from
-    # every runtime store (Redis + SQLite + shared volume + PG logs).
+    # every runtime store (Redis + storage db + shared volume + PG logs).
     # This CLI just relays whatever the server reports back.
     url = clear_job_url(APPROVED_URL, job_id, parsed_args)
     headers = just_authroization_header(BEARER_TOKEN)
