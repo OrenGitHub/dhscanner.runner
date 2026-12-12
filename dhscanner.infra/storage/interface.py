@@ -1,10 +1,8 @@
 import abc
 import typing
-import sqlalchemy
 import dataclasses
 
 from logger.client import Logger
-from storage import db
 from storage.models import (
     CallablesMetadata,
     DhscannerAstMetadata,
@@ -110,42 +108,22 @@ class Storage(abc.ABC):
     async def clear_all_job_state(self) -> None:
         ...
 
-    @staticmethod
-    def load_files_metadata_from_db(job_id: str) -> list[FileMetadata]:
-        with db.SessionLocal() as session:
-            condition_is_satisfied = FileMetadata.job_id == job_id
-            stmt = sqlalchemy.select(FileMetadata).where(condition_is_satisfied)
-            result = session.execute(stmt).scalars().all()
-            return typing.cast(list[FileMetadata], result)
+    @abc.abstractmethod
+    async def load_files_metadata_from_db(self, job_id: str) -> list[FileMetadata]:
+        ...
 
-    @staticmethod
-    def load_native_asts_metadata_from_db(job_id: str) -> list[NativeAstMetadata]:
-        with db.SessionLocal() as session:
-            condition_is_satisfied = NativeAstMetadata.job_id == job_id
-            stmt = sqlalchemy.select(NativeAstMetadata).where(condition_is_satisfied)
-            result = session.execute(stmt).scalars().all()
-            return typing.cast(list[NativeAstMetadata], result)
+    @abc.abstractmethod
+    async def load_native_asts_metadata_from_db(self, job_id: str) -> list[NativeAstMetadata]:
+        ...
 
-    @staticmethod
-    def load_dhscanner_asts_metadata_from_db(job_id: str) -> list[DhscannerAstMetadata]:
-        with db.SessionLocal() as session:
-            condition_is_satisfied = DhscannerAstMetadata.job_id == job_id
-            stmt = sqlalchemy.select(DhscannerAstMetadata).where(condition_is_satisfied)
-            result = session.execute(stmt).scalars().all()
-            return typing.cast(list[DhscannerAstMetadata], result)
+    @abc.abstractmethod
+    async def load_dhscanner_asts_metadata_from_db(self, job_id: str) -> list[DhscannerAstMetadata]:
+        ...
 
-    @staticmethod
-    def load_callables_metadata_from_db(job_id: str) -> list[CallablesMetadata]:
-        with db.SessionLocal() as session:
-            condition_is_satisfied = CallablesMetadata.job_id == job_id
-            stmt = sqlalchemy.select(CallablesMetadata).where(condition_is_satisfied)
-            result = session.execute(stmt).scalars().all()
-            return typing.cast(list[CallablesMetadata], result)
+    @abc.abstractmethod
+    async def load_callables_metadata_from_db(self, job_id: str) -> list[CallablesMetadata]:
+        ...
 
-    @staticmethod
-    def load_facts_metadata_from_db(job_id: str) -> list[FactsMetadata]:
-        with db.SessionLocal() as session:
-            condition_is_satisfied = FactsMetadata.job_id == job_id
-            stmt = sqlalchemy.select(FactsMetadata).where(condition_is_satisfied)
-            result = session.execute(stmt).scalars().all()
-            return typing.cast(list[FactsMetadata], result)
+    @abc.abstractmethod
+    async def load_facts_metadata_from_db(self, job_id: str) -> list[FactsMetadata]:
+        ...

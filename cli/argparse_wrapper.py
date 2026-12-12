@@ -81,11 +81,11 @@ list every job id the server still knows about, then exit
 """
 
 CLI_CLEAR_JOB_ID_HELP: typing.Final[str] = """
-wipe one job from redis + sqlite + the shared volume + pg logs, then exit
+wipe one job from redis + the storage db + the shared volume + pg logs, then exit
 """
 
 CLI_CLEAR_ALL_HELP: typing.Final[str] = """
-wipe every job from redis + sqlite + the shared volume + pg logs, then exit
+wipe every job from redis + the storage db + the shared volume + pg logs, then exit
 """
 
 

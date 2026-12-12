@@ -1,4 +1,5 @@
 import os
+import abc
 import json
 import uuid
 import time
@@ -7,11 +8,9 @@ import shutil
 import pathlib
 import asyncio
 import aiofiles
-import sqlalchemy
 
 from datetime import timedelta
 
-from storage import db
 from storage import models
 
 from storage import interface
@@ -21,24 +20,17 @@ from logger.models import (
     LogMessage
 )
 
-# Every per-job row lives in one of these tables; clearing a job means
-# DELETE-ing from each by job_id. Kept as a module-level tuple so adding
-# a new table only requires touching this one constant -- the clear paths
-# pick it up automatically.
-_JOB_SCOPED_TABLES: typing.Final[tuple] = (
-    models.FileMetadata,
-    models.NativeAstMetadata,
-    models.DhscannerAstMetadata,
-    models.CallablesMetadata,
-    models.FactsMetadata,
-)
-
 BASEDIR: typing.Final[pathlib.Path] = pathlib.Path(
     '/app/transient_storage/dhscanner_jobs'
 )
 
 # pylint: disable=too-many-public-methods
 class LocalStorage(interface.Storage):
+    '''
+    Contents ( source files, asts, callables, facts ) are files on the
+    shared `transient_storage` volume. Where their metadata rows live is
+    up to the subclass: `SQLiteStorage` or `PostgresStorage`.
+    '''
 
     # pylint: disable=too-many-arguments, too-many-positional-arguments
     @typing.override
@@ -56,7 +48,7 @@ class LocalStorage(interface.Storage):
         if language := Language.from_filename(original_filename_in_repo):
             stored_filename = LocalStorage.mk_stored_filename(job_dir, language)
             await LocalStorage.save_on_disk(content, stored_filename)
-            LocalStorage.store_file_metadata_in_db(
+            await self.add_rows([
                 models.FileMetadata(
                     file_unique_id=str(stored_filename),
                     job_id=job_id,
@@ -66,7 +58,7 @@ class LocalStorage(interface.Storage):
                     github_url=github_url,
                     path_mappings=path_mappings
                 )
-            )
+            ])
             end = time.monotonic()
             delta = end - start
             await self.logger.info(
@@ -189,8 +181,8 @@ class LocalStorage(interface.Storage):
 
     @typing.override
     async def save_native_asts_metadata(self, rows: list[models.NativeAstMetadata]) -> None:
-        # one commit per job : blocking it is fine
-        LocalStorage.store_native_asts_metadata_in_db(rows)
+        # one transaction per job
+        await self.add_rows(rows)
 
     @typing.override
     async def load_native_ast(self, a: models.NativeAstMetadata) -> typing.Optional[bytes]:
@@ -277,14 +269,14 @@ class LocalStorage(interface.Storage):
             content_as_str = json.dumps(content)
             await fl.write(content_as_str)
 
-        LocalStorage.store_dhscanner_ast_metadata_in_db(
+        await self.add_rows([
             models.DhscannerAstMetadata(
                 dhscanner_ast_unique_id=dhscanner_ast,
                 job_id=a.job_id,
                 original_filename=a.original_filename,
                 language=a.language
             )
-        )
+        ])
 
     @typing.override
     async def load_dhscanner_ast(self, a: models.DhscannerAstMetadata) -> typing.Optional[str]:
@@ -372,7 +364,7 @@ class LocalStorage(interface.Storage):
                 content_as_str = json.dumps(_callable)
                 await fl.write(content_as_str)
 
-        LocalStorage.store_callables_metadata_in_db(
+        await self.add_rows([
             models.CallablesMetadata(
                 callable_unique_id=unique_file_id,
                 num_callables=len(content),
@@ -380,7 +372,7 @@ class LocalStorage(interface.Storage):
                 original_filename=a.original_filename,
                 language=a.language
             )
-        )
+        ])
 
     @typing.override
     async def load_ith_callable(self, c: models.CallablesMetadata, i: int) -> typing.Optional[dict]:
@@ -473,14 +465,14 @@ class LocalStorage(interface.Storage):
         async with aiofiles.open(facts_filename, 'wt') as fl:
             await fl.write(json.dumps(content))
 
-        LocalStorage.store_kbgen_facts_metadata_in_db(
+        await self.add_rows([
             models.FactsMetadata(
                 facts_unique_id=facts_filename,
                 job_id=c.job_id,
                 original_filename=c.original_filename,
                 language=c.language
             )
-        )
+        ])
 
     @typing.override
     async def load_knowledge_base_facts(self, f: models.FactsMetadata) -> list[str]:
@@ -542,17 +534,11 @@ class LocalStorage(interface.Storage):
     @typing.override
     async def clear_job_state(self, job_id: str) -> None:
         # Operator-only path: nuke every artifact of one job in the two
-        # backing stores the LocalStorage owns -- the SQLite metadata
-        # tables and the shared-volume directory tree. The postgres
-        # logger `logs` rows are wiped by the app-tier endpoint (via
-        # Logger.delete_for_job), not here, since LocalStorage doesn't
-        # own that connection.
-        with db.SessionLocal() as session:
-            for table in _JOB_SCOPED_TABLES:
-                session.execute(
-                    sqlalchemy.delete(table).where(table.job_id == job_id)
-                )
-            session.commit()
+        # backing stores a LocalStorage owns -- the metadata rows and the
+        # shared-volume directory tree. The postgres logger `logs` rows
+        # are wiped by the app-tier endpoint (via Logger.delete_for_job),
+        # not here, since the storage doesn't own that connection.
+        await self.delete_rows(job_id)
 
         job_dir = LocalStorage.jobdir(job_id)
         # `ignore_errors` covers both the no-such-dir case (the job died
@@ -562,17 +548,52 @@ class LocalStorage(interface.Storage):
 
     @typing.override
     async def clear_all_job_state(self) -> None:
-        # Bulk variant: same two-stage wipe as `clear_job_state` but in
-        # one shot -- a single TRUNCATE-equivalent DELETE per table, then
-        # rmtree+recreate of the BASEDIR. We re-create BASEDIR so the
-        # very next upload doesn't fail mkdir-parents races.
-        with db.SessionLocal() as session:
-            for table in _JOB_SCOPED_TABLES:
-                session.execute(sqlalchemy.delete(table))
-            session.commit()
+        # Bulk variant: same two-stage wipe as `clear_job_state` but for
+        # every job, then rmtree+recreate of the BASEDIR. We re-create
+        # BASEDIR so the very next upload doesn't fail mkdir-parents races.
+        await self.delete_rows(None)
 
         await asyncio.to_thread(shutil.rmtree, BASEDIR, True)
         BASEDIR.mkdir(parents=True, exist_ok=True)
+
+    @typing.override
+    async def load_files_metadata_from_db(self, job_id: str) -> list[models.FileMetadata]:
+        return await self.load_rows(models.FileMetadata, job_id)
+
+    @typing.override
+    async def load_native_asts_metadata_from_db(self, job_id: str) -> list[models.NativeAstMetadata]:
+        return await self.load_rows(models.NativeAstMetadata, job_id)
+
+    @typing.override
+    async def load_dhscanner_asts_metadata_from_db(self, job_id: str) -> list[models.DhscannerAstMetadata]:
+        return await self.load_rows(models.DhscannerAstMetadata, job_id)
+
+    @typing.override
+    async def load_callables_metadata_from_db(self, job_id: str) -> list[models.CallablesMetadata]:
+        return await self.load_rows(models.CallablesMetadata, job_id)
+
+    @typing.override
+    async def load_facts_metadata_from_db(self, job_id: str) -> list[models.FactsMetadata]:
+        return await self.load_rows(models.FactsMetadata, job_id)
+
+    @abc.abstractmethod
+    async def add_rows(self, rows: typing.Sequence[models.Base]) -> None:
+        '''
+        Stores the metadata rows in one transaction.
+        '''
+
+    @abc.abstractmethod
+    async def load_rows(self, table: type[models.JobScopedRow], job_id: str) -> list[models.JobScopedRow]:
+        '''
+        The rows of one job in one metadata table.
+        '''
+
+    @abc.abstractmethod
+    async def delete_rows(self, job_id: typing.Optional[str]) -> None:
+        '''
+        Deletes the rows of one job ( every job for `None` ) from every
+        metadata table, in one transaction.
+        '''
 
     @staticmethod
     def jobdir(job_id: str) -> pathlib.Path:
@@ -601,33 +622,3 @@ class LocalStorage(interface.Storage):
         async with aiofiles.open(stored_filename, 'wb') as fl:
             async for chunk in content:
                 await fl.write(chunk)
-
-    @staticmethod
-    def store_file_metadata_in_db(f: models.FileMetadata) -> None:
-        with db.SessionLocal() as session:
-            session.add(f)
-            session.commit()
-
-    @staticmethod
-    def store_native_asts_metadata_in_db(rows: list[models.NativeAstMetadata]) -> None:
-        with db.SessionLocal() as session:
-            session.add_all(rows)
-            session.commit()
-
-    @staticmethod
-    def store_dhscanner_ast_metadata_in_db(a: models.DhscannerAstMetadata) -> None:
-        with db.SessionLocal() as session:
-            session.add(a)
-            session.commit()
-
-    @staticmethod
-    def store_callables_metadata_in_db(c: models.CallablesMetadata) -> None:
-        with db.SessionLocal() as session:
-            session.add(c)
-            session.commit()
-
-    @staticmethod
-    def store_kbgen_facts_metadata_in_db(c: models.FactsMetadata) -> None:
-        with db.SessionLocal() as session:
-            session.add(c)
-            session.commit()

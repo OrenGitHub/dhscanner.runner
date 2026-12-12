@@ -1,4 +1,4 @@
-from storage import models, db
+from storage.postgres import PostgresStorage
 
 if __name__ == '__main__':
-    models.Base.metadata.create_all(bind=db.engine)
+    PostgresStorage.create_tables()

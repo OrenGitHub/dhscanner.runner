@@ -25,7 +25,7 @@ class Codegen(AbstractWorker):
 
     @typing.override
     async def run(self, job_id: str) -> None:
-        dhscanner_asts = self.the_storage_guy.load_dhscanner_asts_metadata_from_db(job_id)
+        dhscanner_asts = await self.the_storage_guy.load_dhscanner_asts_metadata_from_db(job_id)
         limit = asyncio.Semaphore(MAX_NUM_CONCURRENT_FILES)
         async with aiohttp.ClientSession() as s:
             tasks = [self.codegen_single_dhscanner_ast(s, d, limit) for d in dhscanner_asts]

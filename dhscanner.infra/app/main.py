@@ -7,7 +7,7 @@ import logging
 import secrets
 
 from logger.client import Logger
-from storage.current import get_current_storage_method
+from storage.postgres import PostgresStorage
 
 from app import upload
 from app import status
@@ -77,7 +77,7 @@ def create_handlers(
         return {'job_ids': await coordinator.list_all_job_ids()}
 
     # Operator helper: wipe one job from every store it touches --
-    # Redis status + sidecars, SQLite per-table rows, the shared-volume
+    # Redis status + sidecars, storage metadata rows, the shared-volume
     # directory, AND the postgres logger `logs` rows. The wipe is
     # complete by design so the operator's mental model ("the job is
     # gone") matches every backing store.
@@ -177,8 +177,8 @@ def content_type_check(content_type: str = fastapi.Header(..., alias='Content-Ty
 
 def init() -> None:
     logger = Logger()
-    if storage := get_current_storage_method(logger):
-        if coordinator := get_coordinator_between_workers(logger):
-            define_endpoints(storage, coordinator, logger)
+    storage = PostgresStorage(logger)
+    if coordinator := get_coordinator_between_workers(logger):
+        define_endpoints(storage, coordinator, logger)
 
 init()

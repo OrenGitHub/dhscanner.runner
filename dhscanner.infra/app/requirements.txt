@@ -6,5 +6,6 @@ slowapi
 aiohttp
 aiofiles
 uvicorn[standard]
-sqlalchemy 
+sqlalchemy[asyncio]
 requests
+psycopg[binary]
