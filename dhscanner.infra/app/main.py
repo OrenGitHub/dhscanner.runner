@@ -1,6 +1,7 @@
 import os
 import sys
 import typing
+import aiohttp
 import fastapi
 import slowapi
 import logging
@@ -175,8 +176,11 @@ def content_type_check(content_type: str = fastapi.Header(..., alias='Content-Ty
 
     return True
 
+# uvicorn imports this module inside its running event loop ( in each of
+# its worker processes ), so the session below belongs to that loop.
 def init() -> None:
-    logger = Logger()
+    session = aiohttp.ClientSession()
+    logger = Logger(session)
     storage = PostgresStorage(logger)
     if coordinator := get_coordinator_between_workers(logger):
         define_endpoints(storage, coordinator, logger)
