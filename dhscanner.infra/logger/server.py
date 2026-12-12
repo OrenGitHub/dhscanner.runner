@@ -58,6 +58,32 @@ def log(serialized_msg: dict) -> fastapi.Response:
 
     return fastapi.Response(status_code=200)
 
+@app.post("/logs")
+def logs(serialized_msgs: list[dict]) -> fastapi.Response:
+    # Batched variant of `/log` : one transaction for the whole batch.
+    # The valid messages are stored either way ; the invalid ones are
+    # reported back by index with a 422, so a bad message never takes
+    # its batch down with it.
+    msgs: list[models.LogMessage] = []
+    rejected: list[int] = []
+    for i, serialized_msg in enumerate(serialized_msgs):
+        if (msg := models.LogMessage.fromjson(serialized_msg)) is not None:
+            msgs.append(msg)
+        else:
+            rejected.append(i)
+
+    with db.SessionLocal() as session:
+        session.add_all(msgs)
+        session.commit()
+
+    if rejected:
+        return fastapi.responses.JSONResponse(
+            status_code=fastapi.status.HTTP_422_UNPROCESSABLE_ENTITY,
+            content={'detail': 'invalid LogMessage(s) received', 'stored': len(msgs), 'rejected': rejected}
+        )
+
+    return fastapi.Response(status_code=200)
+
 @app.delete("/log/{job_id}")
 def delete_logs_for_job(job_id: str) -> dict:
     # Operator-only path: paired with the app-tier `--clear-job-id` flow

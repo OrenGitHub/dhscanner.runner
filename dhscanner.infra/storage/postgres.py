@@ -37,11 +37,6 @@ SessionLocal = async_sessionmaker(bind=engine, expire_on_commit=False)
 
 @dataclasses.dataclass(frozen=True)
 class PostgresStorage(LocalStorage):
-    '''
-    Metadata rows in postgres ( the `storage_db` compose service ) :
-    concurrent writers from every process, and an async driver, so
-    reading and writing rows never blocks the event loop.
-    '''
 
     def __post_init__(self) -> None:
         for _ in range(MAX_NUM_ATTEMPTS_WAITING_FOR_TABLES):
