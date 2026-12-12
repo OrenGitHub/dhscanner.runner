@@ -2,12 +2,13 @@ import os
 import sys
 import typing
 import aiohttp
+import contextlib
 import fastapi
 import slowapi
 import logging
 import secrets
 
-from logger.client import Logger
+from logger.client import Logger, Relay
 from storage.postgres import PostgresStorage
 
 from app import upload
@@ -19,12 +20,6 @@ from app import authentication
 from storage.interface import Storage
 from coordinator.interface import Coordinator
 from coordinator.current import get_coordinator_between_workers
-
-app = fastapi.FastAPI(
-    docs_url=None,
-    redoc_url=None,
-    openapi_url=None,
-)
 
 API_UPLOAD_JOB_ID_DESCRIPTION: typing.Final[str] = """
 every uploaded file belongs to a job(id)
@@ -176,13 +171,21 @@ def content_type_check(content_type: str = fastapi.Header(..., alias='Content-Ty
 
     return True
 
-# uvicorn imports this module inside its running event loop ( in each of
-# its worker processes ), so the session below belongs to that loop.
-def init() -> None:
-    session = aiohttp.ClientSession()
-    logger = Logger(session)
-    storage = PostgresStorage(logger)
-    if coordinator := get_coordinator_between_workers(logger):
-        define_endpoints(storage, coordinator, logger)
+#: runs in each uvicorn worker process, inside its event loop :
+#: startup before the first request ( endpoints included ), shutdown
+#: after the last one ( the relay drains, the session closes )
+@contextlib.asynccontextmanager
+async def lifespan(_: fastapi.FastAPI) -> typing.AsyncGenerator[None, None]:
+    async with aiohttp.ClientSession() as session:
+        async with Logger(Relay(session)).start() as logger:
+            storage = PostgresStorage(logger)
+            if coordinator := get_coordinator_between_workers(logger):
+                define_endpoints(storage, coordinator, logger)
+            yield
 
-init()
+app = fastapi.FastAPI(
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+    lifespan=lifespan,
+)
