@@ -124,9 +124,8 @@ class Relay:
             batch = await self.next_batch()
             try:
                 await self.send_batch(batch)
-            # pylint: disable=broad-exception-caught
             # ( asyncio.CancelledError is a BaseException : shutdown still stops the relay )
-            except Exception as e:
+            except Exception as e: # pylint: disable=broad-exception-caught
                 # the relay must outlive any single bad batch
                 print(f'[logger] relay error: {e!r}', file=sys.stderr, flush=True)
                 self.report_lost('dropped', len(batch))
