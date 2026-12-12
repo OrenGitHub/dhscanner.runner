@@ -23,7 +23,7 @@ class Kbgen(AbstractWorker):
 
     @typing.override
     async def run(self, job_id: str) -> None:
-        cs = self.the_storage_guy.load_callables_metadata_from_db(job_id)
+        cs = await self.the_storage_guy.load_callables_metadata_from_db(job_id)
         limit = asyncio.Semaphore(MAX_NUM_CONCURRENT_HTTP_REQUESTS)
         connector = aiohttp.TCPConnector(limit=MAX_NUM_CONCURRENT_TCP_CONNECTIONS)
         async with aiohttp.ClientSession(connector=connector) as s:

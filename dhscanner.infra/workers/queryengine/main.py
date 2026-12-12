@@ -29,7 +29,7 @@ class Queryengine(AbstractWorker):
 
     @typing.override
     async def run(self, job_id: str) -> None:
-        files = self.the_storage_guy.load_facts_metadata_from_db(job_id)
+        files = await self.the_storage_guy.load_facts_metadata_from_db(job_id)
         try:
             await self.upload_kb(job_id, files)
         finally:

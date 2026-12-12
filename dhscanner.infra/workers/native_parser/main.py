@@ -105,7 +105,7 @@ class NativeParser(AbstractWorker):
 
     @typing.override
     async def run(self, job_id: str) -> None:
-        files = self.the_storage_guy.load_files_metadata_from_db(job_id)
+        files = await self.the_storage_guy.load_files_metadata_from_db(job_id)
         limit = asyncio.Semaphore(MAX_NUM_CONCURRENT_FILES)
         async with aiohttp.ClientSession(timeout=FRONT_TIMEOUT) as session:
             # extra form fields per language, sent with each of its files

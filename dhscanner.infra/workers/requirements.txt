@@ -1,4 +1,5 @@
 redis
 aiohttp
 aiofiles
-sqlalchemy
+sqlalchemy[asyncio]
+psycopg[binary]

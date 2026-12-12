@@ -89,8 +89,8 @@ class DhscannerParser(AbstractWorker):
 
     @typing.override
     async def run(self, job_id: str) -> None:
-        asts = self.the_storage_guy.load_native_asts_metadata_from_db(job_id)
-        all_files = self.the_storage_guy.load_files_metadata_from_db(job_id)
+        asts = await self.the_storage_guy.load_native_asts_metadata_from_db(job_id)
+        all_files = await self.the_storage_guy.load_files_metadata_from_db(job_id)
         directories, filenames = self._collect_directories_and_filenames(all_files)
         limit = asyncio.Semaphore(MAX_NUM_CONCURRENT_FILES)
         async with aiohttp.ClientSession() as session:

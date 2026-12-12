@@ -11,6 +11,21 @@ services:
     networks:
       - dhscanner
 
+  # Job metadata rows ( files, asts, callables, facts ) written by the
+  # app and every worker : `PostgresStorage` in dhscanner.infra/storage.
+  # Up to 20 pooled connections per process, 13 processes.
+  storage_db:
+    image: postgres:16
+    command: postgres -c max_connections=300
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-password}
+      POSTGRES_DB: storage
+    volumes:
+      - storage-db-data:/var/lib/postgresql/data
+    networks:
+      - dhscanner
+
   logger_server:
     build:
       context: ../dhscanner.infra
@@ -29,6 +44,7 @@ services:
 
 volumes:
   logger-data:
+  storage-db-data:
 
 networks:
   dhscanner:
