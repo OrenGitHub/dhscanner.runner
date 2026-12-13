@@ -77,6 +77,10 @@ class RedisCoordinator(interface.Coordinator):
         job_ids = []
         for key in keys:
             job_id = key.decode('utf-8')
+            # composite keys are not jobs : the kb_location sidecar, and the
+            # work queue's streams and per-job counters ( workqueue/streams.py )
+            if ':' in job_id:
+                continue
             if job_status := self.get_status(job_id):
                 if job_status == desired_status:
                     job_ids.append(job_id)
