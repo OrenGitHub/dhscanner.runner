@@ -3,40 +3,34 @@ import json
 import time
 import typing
 import aiohttp
-import asyncio
 import dataclasses
 
 from datetime import timedelta
 
-from coordinator.interface import Status
+from workqueue.interface import Item
 from logger.models import Context, LogMessage
 from storage.models import CallablesMetadata
-from workers.interface import AbstractWorker
+from workers.interface import AbstractItemWorker
+from workers.handover import kbgen_item, to_queryengine
 
 TO_KBGEN_URL = 'http://kbgen:3000/kbgen'
 
-MAX_NUM_CONCURRENT_HTTP_REQUESTS = 50
-MAX_NUM_CONCURRENT_TCP_CONNECTIONS = 100
+# callables in flight per worker process : the stage runs several of them
+MAX_NUM_CONCURRENT_CALLABLES = 16
 
 @dataclasses.dataclass(frozen=True)
-class Kbgen(AbstractWorker):
+class Kbgen(AbstractItemWorker):
+
+    session: aiohttp.ClientSession
 
     @typing.override
-    async def run(self, job_id: str) -> None:
-        cs = await self.the_storage_guy.load_callables_metadata_from_db(job_id)
-        limit = asyncio.Semaphore(MAX_NUM_CONCURRENT_HTTP_REQUESTS)
-        connector = aiohttp.TCPConnector(limit=MAX_NUM_CONCURRENT_TCP_CONNECTIONS)
-        async with aiohttp.ClientSession(connector=connector) as s:
-            tasks = [self._batched_kbgen(s, c, i, limit) for c in cs for i in range(c.num_callables)]
-            await asyncio.gather(*tasks)
+    async def run(self, item: Item) -> None:
+        c, i = kbgen_item(item)
+        await self.kbgen_ith_callable(self.session, c, i)
 
     @typing.override
-    async def mark_jobs_finished(self, job_ids: list[str]) -> None:
-        for job_id in job_ids:
-            self.the_coordinator.set_status(
-                job_id,
-                Status.WaitingForQueryengine
-            )
+    async def stage_finished(self, job_id: str) -> None:
+        to_queryengine(job_id, self.the_coordinator)
 
     async def kbgen_ith_callable(
         self,
@@ -104,13 +98,3 @@ class Kbgen(AbstractWorker):
 
     async def read_ith_callablle_file(self, c: CallablesMetadata, i: int) -> typing.Optional[dict]:
         return await self.the_storage_guy.load_ith_callable(c, i)
-
-    async def _batched_kbgen(
-        self,
-        session: aiohttp.ClientSession,
-        c: CallablesMetadata,
-        i: int,
-        limit: asyncio.Semaphore
-    ) -> None:
-        async with limit:
-            await self.kbgen_ith_callable(session, c, i)

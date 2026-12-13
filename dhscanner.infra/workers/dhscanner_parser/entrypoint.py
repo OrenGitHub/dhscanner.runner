@@ -5,6 +5,7 @@ from logger.client import Logger, Relay
 from workers.dhscanner_parser import main
 from coordinator.interface import Status
 from storage.postgres import PostgresStorage
+from workqueue.streams import RedisStreamsQueue
 from coordinator.current import get_coordinator_between_workers
 
 async def run() -> None:
@@ -16,7 +17,8 @@ async def run() -> None:
                 logger,
                 storage,
                 coordinator,
-                Status.WaitingForDhscannerParsing
+                Status.WaitingForDhscannerParsing,
+                RedisStreamsQueue(logger)
             )
             await worker.worker_loop()
 
