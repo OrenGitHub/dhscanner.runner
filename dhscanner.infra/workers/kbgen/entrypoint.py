@@ -3,8 +3,9 @@ import aiohttp
 
 from logger.client import Logger, Relay
 from workers.kbgen import main
-from coordinator.interface import Status
+from workqueue.interface import Stage
 from storage.postgres import PostgresStorage
+from workqueue.streams import RedisStreamsQueue
 from coordinator.current import get_coordinator_between_workers
 
 async def run() -> None:
@@ -12,13 +13,17 @@ async def run() -> None:
     async with Logger(Relay(session)).start() as logger:
         storage = PostgresStorage(logger)
         if coordinator := get_coordinator_between_workers(logger):
-            worker = main.Kbgen(
-                logger,
-                storage,
-                coordinator,
-                Status.WaitingForKbgen
-            )
-            await worker.worker_loop()
+            async with aiohttp.ClientSession() as http_session:
+                worker = main.Kbgen(
+                    logger,
+                    storage,
+                    coordinator,
+                    RedisStreamsQueue(logger),
+                    Stage.Kbgen,
+                    main.MAX_NUM_CONCURRENT_CALLABLES,
+                    http_session
+                )
+                await worker.worker_loop()
 
 if __name__ == '__main__':
     asyncio.run(run())

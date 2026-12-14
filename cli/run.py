@@ -3,7 +3,6 @@ from __future__ import annotations
 import os
 import re
 import http
-import math
 import json
 import time
 import typing
@@ -44,8 +43,15 @@ IGNORED_3RD_PARTY_DIRS: typing.Final[set[str]] = {
 }
 
 MAX_ATTEMPTS_CONNECTING_TO_SERVER = 10
-UPLOAD_BATCH_SIZE = 100
+# uploads in flight : a sliding window, the next file starts as soon as one ends
+UPLOAD_CONCURRENCY = 100
 MAX_ATTEMPTS_UPLOADING_FILE = 3
+
+# files up to this size are read whole, in a worker thread, then sent as bytes :
+# streaming them through aiofiles cost a thread hop per chunk ( 24 ms of cli cpu
+# per file, 55 files/s ), and reading them in the event loop serialized cold
+# disk reads ( 37 files/s on a repo not read recently ). Bigger ones stream.
+MAX_UPLOAD_SIZE_READ_WHOLE = 8 * 1024 * 1024
 # 200 checks ( ~17 minutes ) ran out while Discourse ( 19k files, runner
 # #138 ) was still native parsing, and the cli exited 0 mid scan. Six hours
 # covers the biggest repos scanned so far.
@@ -278,19 +284,18 @@ def resolve_file_mappings(
     if not by_tsconfig:
         return {}
 
-    # Nearest tsconfig directory (deepest ancestor) wins for each file.
-    by_tsconfig.sort(key=lambda item: len(item[0].parts), reverse=True)
+    # Nearest tsconfig directory (deepest ancestor) wins for each file : the
+    # first of its parents, nearest first, that has one. Trying every tsconfig
+    # with `relative_to` took 20-40 s on Discourse ( 10k files x 28 tsconfigs ).
+    mappings_of: dict[pathlib.Path, list[dict[str, str]]] = dict(by_tsconfig)
 
     result: dict[str, list[dict[str, str]]] = {}
     for rel_file in files:
         abs_file = (root / rel_file).resolve()
-        for tsconfig_dir, mappings in by_tsconfig:
-            try:
-                abs_file.relative_to(tsconfig_dir)
-                result[rel_file.as_posix()] = mappings
+        for parent in abs_file.parents:
+            if (nearest := mappings_of.get(parent)) is not None:
+                result[rel_file.as_posix()] = nearest
                 break
-            except ValueError:
-                continue
 
     return result
 
@@ -521,13 +526,22 @@ async def actual_upload(
     f: pathlib.Path,
 ) -> bool:
 
+    path = scan_dirname / f
+    try:
+        content = await asyncio.to_thread(read_whole_if_small, path)
+    except OSError:
+        return False
+
     # uvicorn restarts a busy app worker now and then ( `Child process
     # died` ) : its in flight uploads end with ServerDisconnectedError, which
     # took the whole Discourse upload down ( #138 ). Retry the file instead.
     for attempt in range(MAX_ATTEMPTS_UPLOADING_FILE):
         try:
-            async with aiofiles.open(scan_dirname / f, 'rb') as content:
+            if content is not None:
                 async with session.post(url, params=params, headers=headers, data=content) as response:
+                    return await check_response(response, f.name)
+            async with aiofiles.open(path, 'rb') as stream:
+                async with session.post(url, params=params, headers=headers, data=stream) as response:
                     return await check_response(response, f.name)
         except FileNotFoundError:
             return False
@@ -535,6 +549,12 @@ async def actual_upload(
             logging.warning('[ step 3 ] upload of %s failed ( %s ), attempt %s', f.name, e, attempt + 1)
             await asyncio.sleep(1)
     return False
+
+def read_whole_if_small(path: pathlib.Path) -> typing.Optional[bytes]:
+    '''the file content, `None` when it is big enough to be streamed instead'''
+    if path.stat().st_size > MAX_UPLOAD_SIZE_READ_WHOLE:
+        return None
+    return path.read_bytes()
 
 async def upload_single_file(
     session: aiohttp.ClientSession,
@@ -607,36 +627,6 @@ def get_path_mappings_header(
         return None
     return json.dumps(mappings)
 
-def create_upload_tasks(
-    session: aiohttp.ClientSession,
-    job_id: str,
-    scan_dirname: pathlib.Path,
-    files: list[pathlib.Path],
-    file_mappings: dict[str, list[dict[str, str]]],
-    APPROVED_URL: str,
-    BEARER_TOKEN: str,
-    parsed_args: CliArgparse
-) -> list:
-
-    github_url = extract_github_url_from(scan_dirname)
-    module_name = extract_go_module_name(scan_dirname)
-
-    return [
-        upload_single_file(
-            session,
-            job_id,
-            scan_dirname,
-            f,
-            APPROVED_URL,
-            BEARER_TOKEN,
-            module_name,
-            github_url,
-            get_path_mappings_header(file_mappings, f),
-            parsed_args
-        )
-        for f in files
-    ]
-
 # pylint: disable=too-many-locals
 async def upload(
     scan_dirname: pathlib.Path,
@@ -648,50 +638,71 @@ async def upload(
 ) -> bool:
 
     n = len(files)
-    percent = '%'
-    # over all files, not per batch : a java import resolves to any file in the repo
+    # over all files : a java import resolves to any file in the repo
     file_mappings = (
         resolve_file_mappings(scan_dirname, files)
         | resolve_java_package_mappings(scan_dirname, files)
         | resolve_csharp_namespace_mappings(scan_dirname, files)
         | resolve_php_namespace_mappings(scan_dirname, files)
     )
-    batches = math.ceil(n / UPLOAD_BATCH_SIZE)
-    failed_upload = 0
-    for i in range(batches):
-        start = i * UPLOAD_BATCH_SIZE
-        end = (i + 1) * UPLOAD_BATCH_SIZE
-        async with aiohttp.ClientSession() as session:
-            results = await asyncio.gather(
-                *create_upload_tasks(
-                    session,
-                    job_id,
-                    scan_dirname,
-                    files[start:end],
-                    file_mappings,
-                    APPROVED_URL,
-                    BEARER_TOKEN,
-                    parsed_args
-                )
+    github_url = extract_github_url_from(scan_dirname)
+    module_name = extract_go_module_name(scan_dirname)
+
+    limit = asyncio.Semaphore(UPLOAD_CONCURRENCY)
+    progress = UploadProgress(n)
+
+    async def upload_one(session: aiohttp.ClientSession, f: pathlib.Path) -> bool:
+        async with limit:
+            succeeded = await upload_single_file(
+                session,
+                job_id,
+                scan_dirname,
+                f,
+                APPROVED_URL,
+                BEARER_TOKEN,
+                module_name,
+                github_url,
+                get_path_mappings_header(file_mappings, f),
+                parsed_args
             )
-        failed_upload += results.count(False)
-        # Multiply before dividing so the percentage doesn't get floored to
-        # 0 when batches > 100 (e.g. 10258 files -> 103 batches, where
-        # math.floor(100 / 103) == 0 used to make every log line read "0%").
-        overall_percentage = min(100, math.floor((i + 1) * 100 / batches))
-        # Visibility tweak: surface only round-decile progress at INFO so
-        # the human eye gets ~11 anchor lines for any job size; the dense
-        # in-between batches go to DEBUG (cyan in the colorized formatter)
-        # so they're still scrollable but don't drown the rest of the log.
-        if overall_percentage % 10 == 0:
-            logging.info('[ step 3 ] uploaded %s%s', overall_percentage, percent)
+        progress.done(succeeded)
+        return succeeded
+
+    connector = aiohttp.TCPConnector(limit=UPLOAD_CONCURRENCY)
+    async with aiohttp.ClientSession(connector=connector) as session:
+        await asyncio.gather(*(upload_one(session, f) for f in files))
+
+    if progress.failed > 0:
+        logging.error('[ step 3 ] %s of %s files failed to upload', progress.failed, n)
+
+    return progress.failed == 0
+
+# pylint: disable=too-few-public-methods
+class UploadProgress:
+    '''
+    Logs each whole percent once : round deciles at INFO, so the eye gets
+    ~11 anchor lines for any job size, the rest at DEBUG.
+    '''
+
+    def __init__(self, n: int) -> None:
+        self.n = n
+        self.finished = 0
+        self.failed = 0
+        self.reported = -1
+
+    def done(self, succeeded: bool) -> None:
+        self.finished += 1
+        if not succeeded:
+            self.failed += 1
+        # multiply before dividing : the percentage is not floored to 0
+        percentage = self.finished * 100 // self.n
+        if percentage == self.reported:
+            return
+        self.reported = percentage
+        if percentage % 10 == 0:
+            logging.info('[ step 3 ] uploaded %s%%', percentage)
         else:
-            logging.debug('[ step 3 ] uploaded %s%s', overall_percentage, percent)
-
-    if failed_upload > 0:
-        logging.error('[ step 3 ] %s of %s files failed to upload', failed_upload, n)
-
-    return failed_upload == 0
+            logging.debug('[ step 3 ] uploaded %s%%', percentage)
 
 def analyze_url(APPROVED_URL: str, parsed_args: CliArgparse) -> str:
     host = parsed_args.use_external_vps if parsed_args.use_external_vps is not None else LOCALHOST

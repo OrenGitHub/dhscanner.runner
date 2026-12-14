@@ -11,7 +11,6 @@ import dataclasses
 
 from datetime import timedelta
 
-from coordinator.interface import Status
 from logger.models import (
     Context,
     LogMessage
@@ -19,6 +18,8 @@ from logger.models import (
 
 from common.language import Language
 from workers.interface import AbstractWorker
+from workers.handover import to_codegen
+from workqueue.interface import WorkQueue
 from storage.models import FileMetadata, NativeAstMetadata
 
 # an unbounded gather reads every native ast of the job at once : a full
@@ -87,6 +88,9 @@ class Location:
 @dataclasses.dataclass(frozen=True)
 class DhscannerParser(AbstractWorker):
 
+    # the job's dhscanner asts become the codegen stage items
+    the_work_queue: WorkQueue
+
     @typing.override
     async def run(self, job_id: str) -> None:
         asts = await self.the_storage_guy.load_native_asts_metadata_from_db(job_id)
@@ -118,10 +122,7 @@ class DhscannerParser(AbstractWorker):
     @typing.override
     async def mark_jobs_finished(self, job_ids: list[str]) -> None:
         for job_id in job_ids:
-            self.the_coordinator.set_status(
-                job_id,
-                Status.WaitingForCodegen
-            )
+            await to_codegen(job_id, self.the_storage_guy, self.the_coordinator, self.the_work_queue)
 
     # pylint: disable=too-many-arguments, too-many-positional-arguments
     async def run_single_ast(

@@ -37,6 +37,9 @@ services:
       dockerfile: workers/Dockerfile
       args:
         WORKER: codegen
+    # competing consumers of the codegen work queue ( dhscanner.infra/workqueue )
+    deploy:
+      replicas: 8
     volumes:
       *shared-transient-storage
     environment:
@@ -50,6 +53,9 @@ services:
       dockerfile: workers/Dockerfile
       args:
         WORKER: kbgen
+    # competing consumers of the kbgen work queue ( dhscanner.infra/workqueue )
+    deploy:
+      replicas: 8
     volumes:
       *shared-transient-storage
     environment:

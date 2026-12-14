@@ -1,5 +1,7 @@
+import os
 import abc
 import enum
+import socket
 import typing
 import asyncio
 import dataclasses
@@ -7,6 +9,7 @@ import dataclasses
 from logger.client import Logger
 from storage.interface import Storage
 from coordinator.interface import Coordinator, Status
+from workqueue.interface import Item, Stage, WorkQueue
 
 class JobDescription(str, enum.Enum):
     NATIVE_PARSER = 'NATIVE_PARSER'
@@ -43,4 +46,40 @@ class AbstractWorker(abc.ABC):
 
     @abc.abstractmethod
     async def mark_jobs_finished(self, job_ids: list[str]) -> None:
+        ...
+
+@dataclasses.dataclass(frozen=True)
+class AbstractItemWorker(abc.ABC):
+    '''
+    One of any number of worker processes of a stage : `concurrency` loops
+    each take an item of the stage from the work queue, run it and ack it.
+    The ack that leaves no item of the job finishes the stage for that job.
+    '''
+
+    the_logger_dude: Logger
+    the_storage_guy: Storage
+    the_coordinator: Coordinator
+    the_work_queue: WorkQueue
+    stage: Stage
+    concurrency: int
+
+    @typing.final
+    async def worker_loop(self) -> None:
+        consumer = f'{socket.gethostname()}-{os.getpid()}'
+        await asyncio.gather(*(self.consume(consumer) for _ in range(self.concurrency)))
+
+    @typing.final
+    async def consume(self, consumer: str) -> None:
+        while True:
+            if item := await self.the_work_queue.take(self.stage, consumer):
+                await self.run(item)
+                if await self.the_work_queue.ack(item) == 0:
+                    await self.stage_finished(item.job_id)
+
+    @abc.abstractmethod
+    async def run(self, item: Item) -> None:
+        ...
+
+    @abc.abstractmethod
+    async def stage_finished(self, job_id: str) -> None:
         ...
