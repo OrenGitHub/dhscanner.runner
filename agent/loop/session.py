@@ -116,16 +116,19 @@ Hard constraints:
   the OTHER part (eg an error response) whether the check really
   restricts the input (eg exact host match vs prefix match), and cite
   the condition and the other part's calls in `reason_for_verdict`.
-* A `DBWriteDataFlowPath` means user input is STORED in that column of
-  that model : the danger is in the endpoints that read it back ( stored,
-  or second order, input ). Find them : list candidate handlers with
-  `SelectHttpHandlers` ( GET handlers, no url filter : the reader is often
-  a page far from the writer, eg a public page that renders the stored
-  value ), ask `SelectDBReads` ( model, column as reported ) on the likely
-  readers, and enqueue
-  each endpoint with a match : hint `front`, provenance mechanism
-  `stored_input`, and a `cause` that names the model and column, the
-  writing endpoint, and the `dbRead` location as JSON.
+* A `DBWriteDataFlowPath` means user input is STORED in each of its
+  `dbColumns` ( a model and a column ; several when the written model is
+  itself a value, eg an importer that writes many models through one call ) :
+  the danger is in the endpoints that read it back ( stored, or second
+  order, input ). Find them BEFORE your verdict, even when another sink
+  already looks suspicious : ask `SelectStoredInputReaders` with the
+  path's `dbColumns` as reported ; each match is an endpoint that reads
+  one of them back into a sink ( `dbRead` -> `sink` ). Enqueue each
+  matched endpoint : hint `front`, provenance mechanism `stored_input`,
+  and a `cause` that names the model and column, the writing endpoint,
+  the `dbRead` and the `sink` locations as JSON ( the reader's session
+  then checks `SelectDataFlowPath` from the `dbRead` to the `sink` ).
+  `SelectDBReads` asks the same of one endpoint you already suspect.
 * A `DBRead` sink is a database read ( an ORM get / find ). Reached by
   user input, the input is the KEY the record is selected by : the
   danger is missing authorization ( IDOR ), not injection. In a
@@ -161,6 +164,7 @@ _ALLOWED_TAGS: tuple[str, ...] = (
     "SelectConstStrings",
     "SelectComments",
     "SelectDBReads",
+    "SelectStoredInputReaders",
 )
 
 
@@ -204,10 +208,11 @@ _TAG_CONTENTS_DOC: typing.Final[str] = (
     "    -> { tag: \"NoDataFlowPath\" }\n"
     "     | { tag: \"PlainDataFlowPath\", contents: { plainDataFlowPath: [ Location ] } }\n"
     "     | { tag: \"DBWriteDataFlowPath\",\n"
-    "         contents: { model: string, column: string, dbWriteDataFlowPath: [ Location ] } }.\n"
+    "         contents: { dbColumns: [ { model: string, column: string } ],\n"
+    "                     dbWriteDataFlowPath: [ Location ] } }.\n"
     "       Use a user input's location as `from` and a sink call site as\n"
-    "       `to`. A `DBWriteDataFlowPath` stores the input in that column\n"
-    "       of that model ( the `to` is a `DBWrite` sink ).\n"
+    "       `to`. A `DBWriteDataFlowPath` stores the input in each of its\n"
+    "       `dbColumns` ( the `to` is a `DBWrite` sink ).\n"
     "\n"
     "  SelectSanitizers:\n"
     "    { userInput: Location,\n"
@@ -238,7 +243,21 @@ _TAG_CONTENTS_DOC: typing.Final[str] = (
     "       endpoint ( a handler location ) reaches : `dbRead` ( a Location,\n"
     "       the `from` of a SelectDataFlowPath ) and `endpointToDBRead`, the\n"
     "       call sites from the endpoint down to it. Spell `model` /\n"
-    "       `column` as a `DBWriteDataFlowPath` reports them.\n"
+    "       `column` as a `DBWriteDataFlowPath` reports them ( one of its\n"
+    "       `dbColumns` ).\n"
+    "\n"
+    "  SelectStoredInputReaders:\n"
+    "    { dbColumns: [ { model: string, column: string } ],\n"
+    "      maxNumInterProceduralHops: int,\n"
+    "      maxNumMatches: int }\n"
+    "    -> each match is an endpoint that reads one of the columns back\n"
+    "       and passes the read value to a sink : `endpoint` ( a handler\n"
+    "       Location ), `dbColumn` ( the column read ), `dbRead` ( the\n"
+    "       `from` of a SelectDataFlowPath ), `sink`, `sinkKind` and\n"
+    "       `endpointToDBRead` ( the call sites from the endpoint down ).\n"
+    "       Pass a `DBWriteDataFlowPath`'s `dbColumns` verbatim ; a column\n"
+    "       `*` matches a read of any column of its model. Use about 12\n"
+    "       hops ( readers are often deep : event listeners, jobs ).\n"
     "\n"
     "The endpoint on your desk carries its `handler_location` ( the `from` "
     "of SelectControlFlowReachableSinks / the `inFunction` of "
