@@ -19,6 +19,7 @@ import sys
 from agent.loop.kbapi import DEFAULT_QUERY_TIMEOUT_SECONDS, DEFAULT_SEED_QUERY_TIMEOUT_SECONDS
 from agent.loop.loop import ScanConfig, run_scan
 from agent.loop.session import (
+    DEFAULT_DATAFLOW_CHECK_MAX_NUM_PAIRS,
     DEFAULT_ENQUEUE_BUDGET,
     DEFAULT_KBAPI_QUERY_BUDGET,
     DEFAULT_OPENAI_TIMEOUT_SECONDS,
@@ -171,6 +172,19 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--dataflow-check-max-num-pairs",
+        type=_non_negative_int,
+        default=DEFAULT_DATAFLOW_CHECK_MAX_NUM_PAIRS,
+        metavar="N",
+        help=(
+            "the dataflow pre-check asks every user input x sink pair of an "
+            "endpoint with sinks, and settles it without an LLM session when "
+            "no pair has a path ( `inconclusive` when a pair times out ) ; an "
+            "endpoint with more than N pairs goes to the LLM as is "
+            f"( 0 = no dataflow pre-check; default: {DEFAULT_DATAFLOW_CHECK_MAX_NUM_PAIRS} )"
+        ),
+    )
+    parser.add_argument(
         "--query-timeout-s",
         type=_timeout_seconds,
         default=DEFAULT_QUERY_TIMEOUT_SECONDS,
@@ -290,6 +304,7 @@ def main(argv: list[str] | None = None) -> int:
         endpoints=tuple(args.endpoints) if args.endpoints else None,
         max_sessions_per_endpoint=args.max_sessions_per_endpoint,
         zero_sinks_max_num_hops=args.zero_sinks_max_num_hops,
+        dataflow_check_max_num_pairs=args.dataflow_check_max_num_pairs,
         query_timeout_s=args.query_timeout_s,
         seed_query_timeout_s=args.seed_query_timeout_s,
         trace_root=args.trace_root,
@@ -304,6 +319,7 @@ def main(argv: list[str] | None = None) -> int:
     print("scan complete")
     print(f"  items processed    : {result.items_processed}")
     print(f"  0 sinks ( no LLM ) : {result.zero_sinks}")
+    print(f"  no flow ( no LLM ) : {result.no_dataflow}")
     print(f"  queue remaining    : {result.queue_remaining}")
     print(f"  trace root         : {result.trace_root}")
     for verdict, count in sorted(result.verdict_counts.items(), key=lambda kv: kv[0].value):

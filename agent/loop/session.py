@@ -310,7 +310,7 @@ def _kbapi_tool_schema(allowed_tags: tuple[str, ...]) -> dict[str, typing.Any]:
 
 
 @dataclasses.dataclass
-class SessionResult:
+class SessionResult:  # pylint: disable=too-many-instance-attributes
     """Everything the outer loop needs to persist from one session."""
 
     response: LlmResponse
@@ -325,6 +325,9 @@ class SessionResult:
     # True iff the verdict came from :func:`run_zero_sinks_check`, with
     # no LLM session at all.
     zero_sinks: bool = False
+    # True iff the verdict came from :func:`run_dataflow_check`, with no
+    # LLM session at all.
+    no_dataflow: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -341,7 +344,7 @@ class SessionTraceHook(typing.Protocol):
         content: str,
         finish_reason: typing.Optional[str],
         tool_calls: list[dict[str, typing.Any]],
-        reasoning_tokens: typing.Optional[int],
+        usage: dict[str, int],
     ) -> None: ...
     def kbapi_call(self, call_index: int, query: dict[str, typing.Any]) -> None: ...
     def kbapi_reply(self, call_index: int, reply: dict[str, typing.Any]) -> None: ...
@@ -356,7 +359,7 @@ class _NullHook:
         content: str,
         finish_reason: typing.Optional[str],
         tool_calls: list[dict[str, typing.Any]],
-        reasoning_tokens: typing.Optional[int],
+        usage: dict[str, int],
     ) -> None:
         return
 
@@ -485,18 +488,9 @@ def run_item_session(  # pylint: disable=too-many-arguments,too-many-locals,too-
         # Emit the per-round trace event BEFORE any tool-call processing
         # so an auditor reads: `llm_round` (what the model said / asked
         # for this turn) -> `kbapi_call`/`kbapi_reply` pairs (the KB
-        # ping-pong) -> next `llm_round` or final `llm_verdict`. Keep the
-        # getattr chain defensive: `usage` + `completion_tokens_details`
-        # are only present on reasoning-capable models (gpt-5-ish), and
-        # on older SDKs the fields may not exist at all.
-        reasoning_tokens: typing.Optional[int] = None
-        usage = getattr(resp, "usage", None)
-        if usage is not None:
-            details = getattr(usage, "completion_tokens_details", None)
-            if details is not None:
-                maybe = getattr(details, "reasoning_tokens", None)
-                if isinstance(maybe, int):
-                    reasoning_tokens = maybe
+        # ping-pong) -> next `llm_round` or final `llm_verdict`. The
+        # token counts price the run ( cached prompt tokens cost 1/10 ).
+        usage = _usage_counts(getattr(resp, "usage", None))
         hook.llm_round(
             round_index + 1,
             content=msg.content or "",
@@ -512,7 +506,7 @@ def run_item_session(  # pylint: disable=too-many-arguments,too-many-locals,too-
                 }
                 for tc in tool_calls
             ],
-            reasoning_tokens=reasoning_tokens,
+            usage=usage,
         )
 
         if not tool_calls:
@@ -777,8 +771,138 @@ def run_zero_sinks_check(
 
 
 # ---------------------------------------------------------------------------
+# No dataflow : no LLM session either.
+#
+# A sink is not a finding without user input flowing into it, and the
+# loop knows both ends : the endpoint's user inputs ( the seed ) and its
+# sinks ( the 0-sink pre-check, in the ledger ). So it asks every input x
+# sink pair itself, before any session. 71% of the LLM sessions of a
+# par10 run on an 883 endpoint C# repo asked those pairs only to conclude "no path ->
+# safe". Only a found path ( plain, or into a DBWrite ) is the model's
+# business, and its session sees the paths in the ledger section.
+#
+# The pre-check's dataflow queries are traced as kbapi calls -1, -2, ...
+# ( the 0-sink query is call 0, the model's own calls stay 1..N ).
+# ---------------------------------------------------------------------------
+
+
+DEFAULT_DATAFLOW_CHECK_MAX_NUM_PAIRS: typing.Final[int] = 64
+# The limits the model sent in 2,422 of its 2,525 dataflow queries.
+_DATAFLOW_CHECK_MAX_NUM_EDGES: typing.Final[int] = 10
+
+
+def run_dataflow_check(  # pylint: disable=too-many-locals
+    *,
+    endpoint: EndpointRef,
+    kbapi_client: KbapiClient,
+    ledger: DataflowLedger,
+    trace_hook: typing.Optional[SessionTraceHook] = None,
+    max_num_pairs: int = DEFAULT_DATAFLOW_CHECK_MAX_NUM_PAIRS,
+) -> typing.Optional[SessionResult]:
+    """A verdict without an LLM session when no user input reaches a
+    sink : ``safe`` when every pair has no path, ``inconclusive`` when
+    some pair timed out ( the model cannot ask it any better ). ``None``
+    when a path is found, or when more than ``max_num_pairs`` pairs are
+    left untried : the caller runs a fresh LLM session."""
+    hook: SessionTraceHook = trace_hook or _NullHook()
+    started = time.monotonic()
+    loc = endpoint.handler_location
+    where = f"{loc.filename}:{loc.lineStart}-{loc.lineEnd}"
+    queries: list[dict[str, typing.Any]] = []
+    replies: list[dict[str, typing.Any]] = []
+    failed: list[str] = []
+
+    if not ledger.has_inputs():
+        return _no_dataflow_result(
+            Verdict.SAFE,
+            f"no user input in {where} ( the seed lists none ), so no "
+            "dataflow into its sinks ( settled by the outer loop, no LLM session )",
+            queries, replies, started,
+        )
+
+    untried = ledger.untried_pairs()
+    if len(untried) > max_num_pairs or ledger.sinks_capped():
+        # too many pairs, or sinks the ledger does not know : not ours to settle
+        return None
+
+    tag = "SelectDataFlowPath"
+    for index, (src, dst) in enumerate(untried, start=1):
+        contents: dict[str, typing.Any] = {
+            "from": src,
+            "to": dst,
+            "maxNumIntraProceduralEdges": _DATAFLOW_CHECK_MAX_NUM_EDGES,
+            "maxNumInterProceduralEdges": _DATAFLOW_CHECK_MAX_NUM_EDGES,
+        }
+        query = {"tag": tag, "contents": contents}
+        hook.kbapi_call(-index, query)
+        try:
+            reply = kbapi_client.query(tag, contents)
+        except KbapiError as exc:
+            reply = {"tag": "KbapiError", "contents": {"error": str(exc)}}
+            failed.append(f"{src['filename']}:{src['lineStart']} -> {dst['filename']}:{dst['lineStart']}")
+        hook.kbapi_reply(-index, reply)
+        ledger.observe(tag, contents, reply)
+        queries.append(query)
+        replies.append(reply)
+
+    if ledger.found_paths() > 0:
+        return None
+    num_pairs = len(untried)
+    if failed:
+        return _no_dataflow_result(
+            Verdict.INCONCLUSIVE,
+            f"no dataflow path found in {where}, but {len(failed)} of {num_pairs} "
+            f"input x sink pairs failed ( kbapi error or timeout ) : {'; '.join(failed)} "
+            "( settled by the outer loop, no LLM session )",
+            queries, replies, started,
+        )
+    return _no_dataflow_result(
+        Verdict.SAFE,
+        f"no user input reaches a sink in {where} : SelectDataFlowPath returned "
+        f"NoDataFlowPath for every one of its {num_pairs} input x sink pairs within "
+        f"{_DATAFLOW_CHECK_MAX_NUM_EDGES} intra / inter procedural edges "
+        "( settled by the outer loop, no LLM session )",
+        queries, replies, started,
+    )
+
+
+def _no_dataflow_result(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+    verdict: Verdict,
+    reason: str,
+    queries: list[dict[str, typing.Any]],
+    replies: list[dict[str, typing.Any]],
+    started: float,
+) -> SessionResult:
+    return SessionResult(
+        response=LlmResponse(verdict=verdict, reason_for_verdict=reason, enqueue=[]),
+        kb_queries=queries,
+        kb_responses=replies,
+        kb_query_budget_used=len(queries),
+        wall_clock_seconds=time.monotonic() - started,
+        no_dataflow=True,
+    )
+
+
+# ---------------------------------------------------------------------------
 # Helpers.
 # ---------------------------------------------------------------------------
+
+
+def _usage_counts(usage: typing.Any) -> dict[str, int]:
+    """The token counts of one chat completion, by the trace's names. Kept
+    defensive : any field may be missing ( older SDKs, other models )."""
+    fields = {
+        "prompt_tokens": (usage, "prompt_tokens"),
+        "cached_tokens": (getattr(usage, "prompt_tokens_details", None), "cached_tokens"),
+        "completion_tokens": (usage, "completion_tokens"),
+        "reasoning_tokens": (getattr(usage, "completion_tokens_details", None), "reasoning_tokens"),
+    }
+    counts: dict[str, int] = {}
+    for name, (owner, attr) in fields.items():
+        value = getattr(owner, attr, None)
+        if isinstance(value, int):
+            counts[name] = value
+    return counts
 
 
 def _llm_response_format() -> dict[str, typing.Any]:
