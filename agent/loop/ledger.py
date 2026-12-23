@@ -81,7 +81,12 @@ class DataflowLedger:
         self._sinks: dict[LocationKey, dict[str, typing.Any]] = {}
         # ( from, to ) -> the path, or None when the kb found none
         self._tried: dict[tuple[LocationKey, LocationKey], typing.Optional[list[typing.Any]]] = {}
+        # ( from, to ) -> the whole reply contents, for the pairs with a path
+        self._found: dict[tuple[LocationKey, LocationKey], dict[str, typing.Any]] = {}
         self._replies: dict[str, dict[str, typing.Any]] = {}
+        # True once a sinks reply came back full ( as many matches as its
+        # `maxNumSinks` ) : the kb may know more sinks than the ledger
+        self._sinks_capped = False
         for user_input in user_inputs:
             loc = first_location(user_input.get("contents"))
             key = location_key(loc)
@@ -99,14 +104,21 @@ class DataflowLedger:
         if not isinstance(found, dict):
             return
         if tag == _SINKS_TAG:
-            for match in found.get("matches") or []:
+            matches = found.get("matches") or []
+            cap = contents.get("maxNumSinks")
+            if isinstance(cap, int) and len(matches) >= cap:
+                self._sinks_capped = True
+            for match in matches:
                 key = location_key(match.get("location")) if isinstance(match, dict) else None
                 if key is not None:
                     self._sinks.setdefault(key, match)
         elif tag == _DATAFLOW_TAG:
             src, dst = location_key(contents.get("from")), location_key(contents.get("to"))
             if src is not None and dst is not None:
-                self._tried[(src, dst)] = kbapi.dataflow_path(found)
+                path = kbapi.dataflow_path(found)
+                self._tried[(src, dst)] = path
+                if path is not None:
+                    self._found[(src, dst)] = found
 
     def cached_reply(self, tag: str, contents: dict[str, typing.Any]) -> typing.Optional[dict[str, typing.Any]]:
         """The reply to the very same query, when one was already asked."""
@@ -126,6 +138,12 @@ class DataflowLedger:
             for dst, sink in self._sinks.items()
             if (src, dst) not in self._tried
         ]
+
+    def has_inputs(self) -> bool:
+        return bool(self._inputs)
+
+    def sinks_capped(self) -> bool:
+        return self._sinks_capped
 
     def has_sinks(self) -> bool:
         return bool(self._sinks)
@@ -159,6 +177,14 @@ class DataflowLedger:
             for (src, dst), path in self._tried.items()
         ]
         lines += ["", f"tried ( {len(tried)} ):"] + (tried or ["* none yet"])
+        if self._found:
+            # the paths themselves : asking the pair again is not needed
+            lines += ["", "found paths ( the SelectDataFlowPath reply contents ) :"]
+            lines += [
+                f"* {self._describe(src, self._inputs)} -> {self._describe(dst, self._sinks)} : "
+                + json.dumps(found)
+                for (src, dst), found in self._found.items()
+            ]
         untried = self.untried_pairs()
         lines += ["", f"untried ( {len(untried)} ):"]
         lines += [

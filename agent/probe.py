@@ -405,7 +405,7 @@ class _LiveHook:
         content: str,
         finish_reason: typing.Optional[str],
         tool_calls: list[dict[str, typing.Any]],
-        reasoning_tokens: typing.Optional[int],
+        usage: dict[str, int],
     ) -> None:
         self._trace.llm_round(
             self._item_id,
@@ -413,11 +413,11 @@ class _LiveHook:
             content=content,
             finish_reason=finish_reason,
             tool_calls=tool_calls,
-            reasoning_tokens=reasoning_tokens,
+            usage=usage,
         )
         tc_names = ",".join(tc.get("name", "?") for tc in tool_calls) or "<none>"
         snippet = (content[:70] + "\u2026") if len(content) > 70 else content
-        rt = f" reasoning_tokens={reasoning_tokens}" if reasoning_tokens is not None else ""
+        rt = "".join(f" {k}={v}" for k, v in usage.items())
         print(f"  [llm #{round_index}] finish={finish_reason!r} tools=[{tc_names}]{rt} content={snippet!r}")
 
     def kbapi_call(self, call_index: int, query: dict[str, typing.Any]) -> None:

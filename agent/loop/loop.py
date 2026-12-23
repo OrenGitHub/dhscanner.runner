@@ -43,10 +43,12 @@ from agent.loop.session import (
     DEFAULT_KBAPI_QUERY_BUDGET,
     DEFAULT_MODEL,
     DEFAULT_OPENAI_TIMEOUT_SECONDS,
+    DEFAULT_DATAFLOW_CHECK_MAX_NUM_PAIRS,
     DEFAULT_WALL_CLOCK_SECONDS,
     DEFAULT_ZERO_SINKS_MAX_NUM_HOPS,
     SessionResult,
     openai_api_key_present,
+    run_dataflow_check,
     run_item_session,
     run_zero_sinks_check,
 )
@@ -98,6 +100,11 @@ class ScanConfig:
     # Inter-procedural hops of the 0-sink pre-check ( no LLM when no
     # tracked sink is reachable within them ). 0 = the handler's own body.
     zero_sinks_max_num_hops: int = DEFAULT_ZERO_SINKS_MAX_NUM_HOPS
+    # The dataflow pre-check asks every user input x sink pair itself, and
+    # settles the endpoint without an LLM when no pair has a path. An
+    # endpoint with more untried pairs than this goes to the LLM as is.
+    # 0 = no dataflow pre-check.
+    dataflow_check_max_num_pairs: int = DEFAULT_DATAFLOW_CHECK_MAX_NUM_PAIRS
     # Per-query bounds sent to the queryengine ( HTTP 504 past them ).
     query_timeout_s: int = DEFAULT_QUERY_TIMEOUT_SECONDS
     seed_query_timeout_s: int = DEFAULT_SEED_QUERY_TIMEOUT_SECONDS
@@ -116,6 +123,8 @@ class ScanResult:
     verdict_counts: dict[Verdict, int]
     # Items settled `safe` with 0 sinks, without an LLM session.
     zero_sinks: int = 0
+    # Items settled with no dataflow into their sinks, without an LLM session.
+    no_dataflow: int = 0
 
 
 # ---------------------------------------------------------------------------
@@ -219,6 +228,7 @@ def _drive(  # pylint: disable=too-many-arguments,too-many-locals,too-many-branc
     started = time.monotonic()
     item_id = 0
     zero_sinks = 0
+    no_dataflow = 0
     verdict_counts: dict[Verdict, int] = {v: 0 for v in Verdict}
 
     while True:
@@ -258,6 +268,21 @@ def _drive(  # pylint: disable=too-many-arguments,too-many-locals,too-many-branc
                 ledger=ledger,
                 max_num_hops=config.zero_sinks_max_num_hops,
             )
+            if (
+                session_result is None
+                and not history
+                and ledger.has_sinks()
+                and config.dataflow_check_max_num_pairs > 0
+            ):
+                # sinks, and a first visit : a stored-input reader or a
+                # pair-edge target comes with history the pairs do not cover
+                session_result = run_dataflow_check(
+                    endpoint=endpoint,
+                    kbapi_client=kbapi,
+                    ledger=ledger,
+                    trace_hook=hook,
+                    max_num_pairs=config.dataflow_check_max_num_pairs,
+                )
         if session_result is None:
             session_result = run_item_session(
                 endpoint=endpoint,
@@ -273,6 +298,9 @@ def _drive(  # pylint: disable=too-many-arguments,too-many-locals,too-many-branc
                 ledger=ledger,
             )
             trace.llm_verdict(item_id, session_result.response)
+        elif session_result.no_dataflow:
+            no_dataflow += 1
+            trace.no_dataflow_verdict(item_id, session_result.response)
         else:
             zero_sinks += 1
             trace.zero_sinks_verdict(item_id, session_result.response)
@@ -316,6 +344,7 @@ def _drive(  # pylint: disable=too-many-arguments,too-many-locals,too-many-branc
         trace_root=trace.root,
         verdict_counts=verdict_counts,
         zero_sinks=zero_sinks,
+        no_dataflow=no_dataflow,
     )
 
 
@@ -328,6 +357,7 @@ def _search_goes_on(
     return (
         result.response.verdict is Verdict.INCONCLUSIVE
         and not result.zero_sinks
+        and not result.no_dataflow
         and bool(ledger.untried_pairs())
         and sessions_so_far < config.max_sessions_per_endpoint
     )
@@ -448,7 +478,7 @@ class _TraceHook:
         content: str,
         finish_reason: typing.Optional[str],
         tool_calls: list[dict[str, typing.Any]],
-        reasoning_tokens: typing.Optional[int],
+        usage: dict[str, int],
     ) -> None:
         self._trace.llm_round(
             self._item_id,
@@ -456,7 +486,7 @@ class _TraceHook:
             content=content,
             finish_reason=finish_reason,
             tool_calls=tool_calls,
-            reasoning_tokens=reasoning_tokens,
+            usage=usage,
         )
 
     def kbapi_call(self, call_index: int, query: dict[str, typing.Any]) -> None:

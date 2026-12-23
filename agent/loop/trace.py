@@ -50,6 +50,7 @@ class Event(str):
     KBAPI_REPLY = "kbapi_reply"
     LLM_VERDICT = "llm_verdict"
     ZERO_SINKS_VERDICT = "zero_sinks_verdict"
+    NO_DATAFLOW_VERDICT = "no_dataflow_verdict"
     ENQUEUE = "enqueue"
     DIGEST_SNAPSHOT = "digest_snapshot"
     ITEM_COMPLETED = "item_completed"
@@ -118,7 +119,7 @@ class ScanTrace:
         content: str,
         finish_reason: typing.Optional[str],
         tool_calls: list[dict[str, typing.Any]],
-        reasoning_tokens: typing.Optional[int],
+        usage: dict[str, int],
     ) -> None:
         """One assistant turn from a fresh session (\u00a74.1 point 3).
 
@@ -136,10 +137,11 @@ class ScanTrace:
           loop rejected without an accompanying ``kbapi_call`` event.
         * ``finish_reason`` \u2014 OpenAI's termination signal
           (``tool_calls`` / ``stop`` / ``length`` / \u2026).
-        * ``reasoning_tokens`` \u2014 reasoning-token count from
-          ``usage.completion_tokens_details`` if the model exposes it
-          (gpt-5-ish). The content of the reasoning is NOT returned by
-          the chat-completions API, so only the count is auditable here.
+        * ``usage`` \u2014 the round's token counts : ``prompt_tokens``,
+          ``cached_tokens`` ( of the prompt ), ``completion_tokens`` and
+          ``reasoning_tokens`` ( of the completion ), whichever the model
+          reports. The content of the reasoning is NOT returned by the
+          chat-completions API, so only the count is auditable here.
         """
         self._emit(
             Event.LLM_ROUND,
@@ -148,7 +150,7 @@ class ScanTrace:
             content=content,
             finish_reason=finish_reason,
             tool_calls=tool_calls,
-            reasoning_tokens=reasoning_tokens,
+            usage=usage,
         )
 
     def kbapi_call(self, item_id: int, call_index: int, query: dict[str, typing.Any]) -> None:
@@ -168,6 +170,14 @@ class ScanTrace:
     def zero_sinks_verdict(self, item_id: int, response: LlmResponse) -> None:
         self._emit(
             Event.ZERO_SINKS_VERDICT,
+            item=item_id,
+            verdict=response.verdict.value,
+            reason_for_verdict=response.reason_for_verdict,
+        )
+
+    def no_dataflow_verdict(self, item_id: int, response: LlmResponse) -> None:
+        self._emit(
+            Event.NO_DATAFLOW_VERDICT,
             item=item_id,
             verdict=response.verdict.value,
             reason_for_verdict=response.reason_for_verdict,
