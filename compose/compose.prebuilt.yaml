@@ -6,16 +6,16 @@ services:
       - dhscanner
 
   codegen:
-    image: orenishdocker/dhscanner-codegen:1.0.57-x64
+    image: orenishdocker/dhscanner-codegen:1.0.58-x64
     networks:
       - dhscanner
 
   kbgen:
-    image: orenishdocker/dhscanner-kbgen:1.0.61-x64
+    image: orenishdocker/dhscanner-kbgen:1.0.62-x64
     networks:
       - dhscanner
 
   queryengine:
-    image: orenishdocker/dhscanner-queryengine:1.0.112-x64
+    image: orenishdocker/dhscanner-queryengine:1.0.113-x64
     networks:
       - dhscanner
