@@ -586,12 +586,23 @@ def extract_module_name_from(gomod: pathlib.Path) -> typing.Optional[str]:
     return None
 
 # go.mod is not an uploaded suffix, so it is read here : its module path
-# tells the go parser which imports are 1st party ( `module example.dev` )
+# tells the go parser which imports are 1st party ( `module example.dev` ).
+# A scan of a subdir ( `grafana/pkg` ) has none of its own : the nearest
+# go.mod above it, up to the repo root, names the module, and the subdir is
+# the scanned packages' prefix ( `github.com/grafana/grafana/pkg` ).
 def extract_go_module_name(scan_dirname: pathlib.Path) -> typing.Optional[str]:
-    gomod = scan_dirname / 'go.mod'
-    if not gomod.is_file():
-        return None
-    return extract_module_name_from(gomod)
+    root = scan_dirname.resolve()
+    for d in [root, *root.parents]:
+        gomod = d / 'go.mod'
+        if gomod.is_file():
+            module = extract_module_name_from(gomod)
+            if module is None:
+                return None
+            subdir = root.relative_to(d).as_posix()
+            return module if subdir == '.' else f'{module}/{subdir}'
+        if (d / '.git').exists():
+            return None
+    return None
 
 def extract_github_url_from(scan_dirname: pathlib.Path) -> typing.Optional[str]:
     try:
