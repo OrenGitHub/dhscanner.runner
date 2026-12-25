@@ -35,6 +35,7 @@
 #     frontpy    5006 -> 5000   (`py_agent_loop.py`)
 #     frontrb    5007 -> 3000   (`rb_agent_loop.py`)
 #     frontcs    5008 -> 8080   (`cs_agent_loop.py`)
+#     frontjs    5009 -> 3000   (`js_agent_loop.py`)
 #
 # If you add host ports for other fronts here ( frontts, frontphp, ... )
 # to drive their loops through this same chain, keep them on 500x so
@@ -43,7 +44,9 @@ services:
   parsers:
     build:
       context: ../dhscanner.core/dhscanner.service.parsers
-      dockerfile: Dockerfile
+      # dist-newstyle in a build cache : an iteration recompiles only the
+      # edited grammar's modules
+      dockerfile: Dockerfile.dev
     image: compose-parsers
     ports:
       - "4001:3000"
@@ -65,3 +68,7 @@ services:
   frontcs:
     ports:
       - "5008:8080"
+
+  frontjs:
+    ports:
+      - "5009:3000"
