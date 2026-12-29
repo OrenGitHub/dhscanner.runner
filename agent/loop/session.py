@@ -38,6 +38,7 @@ import pydantic
 from agent.loop.kbapi import KbapiClient, KbapiError
 from agent.loop.ledger import DataflowLedger, LocationKey, first_location, location_key
 from agent.loop.types import (
+    EndpointBucket,
     EndpointRef,
     HistoryEntry,
     LlmResponse,
@@ -129,6 +130,13 @@ Hard constraints:
   the `dbRead` and the `sink` locations as JSON ( the reader's session
   then checks `SelectDataFlowPath` from the `dbRead` to the `sink` ).
   `SelectDBReads` asks the same of one endpoint you already suspect.
+* A `CommandExecution` sink runs a shell command ( php `exec` /
+  `proc_open` / laravel `Process::run`, go `exec.Command` ; a command a
+  helper sends over ssh ends in one too ). The path reaches the command
+  text itself : it is injection unless every user value in it is quoted
+  for the shell ( `escapeshellarg` ) or checked against an allowlist /
+  a strict pattern before it is joined in ( `SelectSanitizers` on the
+  sink and the user input ).
 * A `DBRead` sink is a database read ( an ORM get / find ). Reached by
   user input, the input is the KEY the record is selected by : the
   danger is missing authorization ( IDOR ), not injection. In a
@@ -193,7 +201,7 @@ _TAG_CONTENTS_DOC: typing.Final[str] = (
     "    { from: Location,\n"
     "      sinks: [ \"FileOperationRead\" | \"FileOperationWrite\" |\n"
     "               \"FileOperationDelete\" | \"OpenRedirect\" | \"SSRF\" | \"SQL\" |\n"
-    "               \"DBWrite\" | \"DBRead\" ],\n"
+    "               \"DBWrite\" | \"DBRead\" | \"CommandExecution\" ],\n"
     "      maxNumHops: int,\n"
     "      maxNumSinks: int }\n"
     "    -> each match's `location` is the sink CALL SITE, with its\n"
@@ -223,7 +231,13 @@ _TAG_CONTENTS_DOC: typing.Final[str] = (
     "       `cond` is a call the user input flows into ( arg\n"
     "       `userInputArgIndex`, along `userInputFlow`, each step with its\n"
     "       fqn ). `thenPart` / `elsePart` list the calls of each part with\n"
-    "       their const-string args. No matches means no such check.\n"
+    "       their const-string args. When the sink reads or writes the db,\n"
+    "       also every access check ( tag `AccessCheck` ) the user input\n"
+    "       flows into : `check` is a call that verifies the caller may use\n"
+    "       the records whose ids are in its args, or a lookup scoped by a\n"
+    "       field of the caller ( arg `checkArgIndex`,\n"
+    "       along `checkFlow` ). It is reached, not proven to run before\n"
+    "       the sink. No matches means no such check.\n"
     "\n"
     "  SelectConstStrings:\n"
     "    { matchingRegex: string,\n"
@@ -322,12 +336,19 @@ class SessionResult:  # pylint: disable=too-many-instance-attributes
     # one of the hard budgets fired. The outer loop uses this to decide
     # whether to re-enqueue at the back (\u00a72.4).
     forced_inconclusive: bool = False
+    # True iff the forced inconclusive is the wall-clock bound firing. A
+    # retry would run the same slow queries again, so the outer loop
+    # settles it instead of re-enqueueing it.
+    timed_out: bool = False
     # True iff the verdict came from :func:`run_zero_sinks_check`, with
     # no LLM session at all.
     zero_sinks: bool = False
     # True iff the verdict came from :func:`run_dataflow_check`, with no
     # LLM session at all.
     no_dataflow: bool = False
+    # True iff the verdict came from :func:`run_access_check`, with no LLM
+    # session at all.
+    access_checked: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -454,12 +475,15 @@ def run_item_session(  # pylint: disable=too-many-arguments,too-many-locals,too-
     for round_index in range(max_rounds):
         elapsed = time.monotonic() - started
         if elapsed >= wall_clock_seconds:
-            return _finalize_forced(
-                kb_queries, kb_responses, budget_used, started,
-                reason=(
-                    f"wall-clock bound of {wall_clock_seconds:.1f}s exceeded "
-                    f"after {round_index} rounds; re-enqueue at back."
+            return dataclasses.replace(
+                _finalize_forced(
+                    kb_queries, kb_responses, budget_used, started,
+                    reason=(
+                        f"wall-clock bound of {wall_clock_seconds:.1f}s exceeded "
+                        f"after {round_index} rounds; settled, not re-enqueued."
+                    ),
                 ),
+                timed_out=True,
             )
 
         budget_exhausted = budget_used >= kbapi_query_budget
@@ -711,6 +735,7 @@ _SINK_KINDS: typing.Final[tuple[str, ...]] = (
     "SQL",
     "DBWrite",
     "DBRead",
+    "CommandExecution",
 )
 DEFAULT_ZERO_SINKS_MAX_NUM_HOPS: typing.Final[int] = 10
 _ZERO_SINKS_MAX_NUM_SINKS: typing.Final[int] = 50
@@ -881,6 +906,183 @@ def _no_dataflow_result(  # pylint: disable=too-many-arguments,too-many-position
         wall_clock_seconds=time.monotonic() - started,
         no_dataflow=True,
     )
+
+
+# ---------------------------------------------------------------------------
+# Access checked : no LLM session either.
+#
+# An authenticated endpoint whose every found path ends in a db read or
+# write, by an input that also reaches an access check ( a call that
+# checks the caller may use the records of those ids, from the predicates
+# access check catalogs ), picks only records the caller may use. 27 of 27
+# LLM sessions on a NestJS repo flagged such endpoints as IDOR, the check
+# being one call away from the path the model was shown.
+#
+# An access check is a catalog check ( `requireAccess( { ids: [ id ] } )` )
+# or an owner scoped lookup : a call the input and a field of the caller
+# ( `auth.user.id` ) both flow into ( `getById( auth.user.id, id )` ). One
+# checked input per db sink is enough ( the others pick within the checked
+# record, eg a metadata key of an asset the caller may update ).
+#
+# An over approximation, on purpose : the input reaches the check, not
+# necessarily before the sink nor on the path into it. Any other sink
+# kind, or a pre-auth endpoint, and the model takes it from there.
+#
+# An admin only endpoint ( an `admin` option on its auth annotation )
+# whose found paths all end in db or file read / delete sinks is settled
+# the same way : an admin acting on records by id is by design. Injection
+# sinks ( SQL text, commands, urls ) and file writes still go to the model.
+#
+# The queries are traced as kbapi calls -101, -102, ... ( after the
+# dataflow pre-check's ).
+# ---------------------------------------------------------------------------
+
+
+_ACCESS_CHECKED_SINK_KINDS: typing.Final[frozenset[str]] = frozenset({"DBRead", "DBWrite"})
+# an admin acting on records ( or their files ) by id : not on injection
+# sinks ( SQL text, commands, urls ) nor on writes of files
+_ADMIN_ONLY_SINK_KINDS: typing.Final[frozenset[str]] = frozenset({"DBRead", "DBWrite", "FileOperationRead", "FileOperationDelete"})
+_ACCESS_CHECK_MAX_NUM_SANITIZERS: typing.Final[int] = 4
+_ACCESS_CHECK_TRACE_OFFSET: typing.Final[int] = 100
+
+
+def run_access_check(
+    *,
+    endpoint: EndpointRef,
+    kbapi_client: KbapiClient,
+    ledger: DataflowLedger,
+    trace_hook: typing.Optional[SessionTraceHook] = None,
+) -> typing.Optional[SessionResult]:
+    """A ``safe`` verdict without an LLM session when every found path of
+    an authenticated endpoint ends in a db sink reached by at least one
+    input that also reaches an access check, or when an admin only
+    endpoint's found paths all end in db or file read / delete sinks.
+    ``None`` otherwise : the caller runs a fresh LLM session."""
+    pairs = ledger.found_pairs()
+    if endpoint.bucket is EndpointBucket.PRE_AUTH or not pairs or len(pairs) != ledger.found_paths():
+        return None
+    started = time.monotonic()
+    where = _short_location(endpoint.handler_location.model_dump())
+    if _admin_only(endpoint) and all(sink.get("kind") in _ADMIN_ONLY_SINK_KINDS for _, sink in pairs):
+        return _access_checked_result(
+            f"admin only: {where} is guarded by an admin only annotation and every found path "
+            f"ends in a {', '.join(sorted({str(sink.get('kind')) for _, sink in pairs}))} sink : "
+            "an admin acting on records by id is by design ( settled by the outer loop, no LLM session )",
+            [], [], started,
+        )
+    if any(sink.get("kind") not in _ACCESS_CHECKED_SINK_KINDS for _, sink in pairs):
+        return None
+    hook: SessionTraceHook = trace_hook or _NullHook()
+    queries: list[dict[str, typing.Any]] = []
+    replies: list[dict[str, typing.Any]] = []
+    checks: list[str] = []
+    for sink_pairs in _pairs_by_sink(pairs):
+        check = _first_access_check(kbapi_client, hook, sink_pairs, queries, replies)
+        if check is None:
+            return None
+        checks.append(check)
+    return _access_checked_result(
+        f"access checked: every db sink a found path of the authenticated {where} ends in is reached "
+        f"by an input that also reaches an access check ( {'; '.join(checks)} ). An over "
+        "approximation : the check is not proven to be on the path "
+        "( settled by the outer loop, no LLM session )",
+        queries, replies, started,
+    )
+
+
+def _pairs_by_sink(
+    pairs: list[tuple[dict[str, typing.Any], dict[str, typing.Any]]],
+) -> list[list[tuple[dict[str, typing.Any], dict[str, typing.Any]]]]:
+    """The ( input, sink ) pairs grouped by sink, in order of first appearance."""
+    by_sink: dict[str, list[tuple[dict[str, typing.Any], dict[str, typing.Any]]]] = {}
+    for src, sink in pairs:
+        by_sink.setdefault(json.dumps(sink["location"], sort_keys=True), []).append((src, sink))
+    return list(by_sink.values())
+
+
+def _first_access_check(
+    kbapi_client: KbapiClient,
+    hook: SessionTraceHook,
+    sink_pairs: list[tuple[dict[str, typing.Any], dict[str, typing.Any]]],
+    queries: list[dict[str, typing.Any]],
+    replies: list[dict[str, typing.Any]],
+) -> typing.Optional[str]:
+    """Ask ``SelectSanitizers`` for one sink's inputs in turn ( recording each
+    query and reply ) and describe the first access check found."""
+    for src, sink in sink_pairs:
+        asked = _ask_sanitizers(kbapi_client, hook, -(_ACCESS_CHECK_TRACE_OFFSET + len(queries) + 1), src, sink["location"])
+        queries.append(asked[0])
+        replies.append(asked[1])
+        check = _access_check_of(asked[1])
+        if check is not None:
+            return f"{_short_location(src)} -> {sink.get('kind')} {_short_location(sink['location'])} checked by {check}"
+    return None
+
+
+def _admin_only(endpoint: EndpointRef) -> bool:
+    """The endpoint's auth annotations carry an ``admin`` option ( ``@Authenticated( { admin: true } )`` )."""
+    evidence = endpoint.auth_evidence or {}
+    annotations = evidence.get("contents") if evidence.get("tag") == "ByAnnotations" else None
+    return isinstance(annotations, list) and any(
+        isinstance(a, dict) and "admin" in (a.get("securityAnnotationConstStrArgs") or []) for a in annotations
+    )
+
+
+def _access_checked_result(
+    reason: str,
+    queries: list[dict[str, typing.Any]],
+    replies: list[dict[str, typing.Any]],
+    started: float,
+) -> SessionResult:
+    return SessionResult(
+        response=LlmResponse(verdict=Verdict.SAFE, reason_for_verdict=reason, enqueue=[]),
+        kb_queries=queries,
+        kb_responses=replies,
+        kb_query_budget_used=len(queries),
+        wall_clock_seconds=time.monotonic() - started,
+        access_checked=True,
+    )
+
+
+def _ask_sanitizers(
+    kbapi_client: KbapiClient,
+    hook: SessionTraceHook,
+    call_index: int,
+    user_input: dict[str, typing.Any],
+    sink: dict[str, typing.Any],
+) -> tuple[dict[str, typing.Any], dict[str, typing.Any]]:
+    """One traced ``SelectSanitizers`` query and its reply ( a failure as a ``KbapiError`` reply )."""
+    tag = "SelectSanitizers"
+    contents: dict[str, typing.Any] = {
+        "userInput": user_input,
+        "sink": sink,
+        "maxNumSanitizers": _ACCESS_CHECK_MAX_NUM_SANITIZERS,
+    }
+    query = {"tag": tag, "contents": contents}
+    hook.kbapi_call(call_index, query)
+    try:
+        reply = kbapi_client.query(tag, contents)
+    except KbapiError as exc:
+        reply = {"tag": "KbapiError", "contents": {"error": str(exc)}}
+    hook.kbapi_reply(call_index, reply)
+    return query, reply
+
+
+def _access_check_of(reply: dict[str, typing.Any]) -> typing.Optional[str]:
+    """``name file:line`` of the first access check in a ``SelectSanitizers`` reply."""
+    if reply.get("tag") != "FoundSanitizers":
+        return None
+    for match in (reply.get("contents") or {}).get("matches") or []:
+        if isinstance(match, dict) and match.get("tag") == "AccessCheck":
+            check = (match.get("contents") or {}).get("check") or {}
+            location = check.get("location")
+            if isinstance(location, dict):
+                return f"{check.get('qualifiedName')} {_short_location(location)}"
+    return None
+
+
+def _short_location(location: dict[str, typing.Any]) -> str:
+    return f"{location.get('filename')}:{location.get('lineStart')}"
 
 
 # ---------------------------------------------------------------------------

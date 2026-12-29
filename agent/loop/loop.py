@@ -48,6 +48,7 @@ from agent.loop.session import (
     DEFAULT_ZERO_SINKS_MAX_NUM_HOPS,
     SessionResult,
     openai_api_key_present,
+    run_access_check,
     run_dataflow_check,
     run_item_session,
     run_zero_sinks_check,
@@ -125,11 +126,29 @@ class ScanResult:
     zero_sinks: int = 0
     # Items settled with no dataflow into their sinks, without an LLM session.
     no_dataflow: int = 0
+    # Items settled access checked, without an LLM session.
+    access_checked: int = 0
 
 
 # ---------------------------------------------------------------------------
 # The public entry point.
 # ---------------------------------------------------------------------------
+
+
+def _retry_forced(
+    queue: TwoLaneDeque,
+    endpoint: EndpointRef,
+    session_result: SessionResult,
+    retried: set[str],
+) -> None:
+    """Re-enqueue a forced inconclusive once ; never a timeout."""
+    if session_result.timed_out:
+        _log.info("settled %s : wall-clock timeout, not re-enqueued", endpoint.endpoint_id)
+    elif endpoint.endpoint_id in retried:
+        _log.info("settled %s : forced inconclusive twice", endpoint.endpoint_id)
+    else:
+        retried.add(endpoint.endpoint_id)
+        queue.requeue_back(endpoint)
 
 
 def run_scan(config: ScanConfig) -> ScanResult:  # pylint: disable=too-many-locals
@@ -227,8 +246,10 @@ def _drive(  # pylint: disable=too-many-arguments,too-many-locals,too-many-branc
 ) -> ScanResult:
     started = time.monotonic()
     item_id = 0
-    zero_sinks = 0
-    no_dataflow = 0
+    # endpoints already re-enqueued once after a forced inconclusive
+    retried: set[str] = set()
+    # items settled by a pre-check, without an LLM session
+    prechecked = {"zero_sinks": 0, "no_dataflow": 0, "access_checked": 0}
     verdict_counts: dict[Verdict, int] = {v: 0 for v in Verdict}
 
     while True:
@@ -282,6 +303,11 @@ def _drive(  # pylint: disable=too-many-arguments,too-many-locals,too-many-branc
                     ledger=ledger,
                     trace_hook=hook,
                     max_num_pairs=config.dataflow_check_max_num_pairs,
+                ) or run_access_check(
+                    endpoint=endpoint,
+                    kbapi_client=kbapi,
+                    ledger=ledger,
+                    trace_hook=hook,
                 )
         if session_result is None:
             session_result = run_item_session(
@@ -298,12 +324,8 @@ def _drive(  # pylint: disable=too-many-arguments,too-many-locals,too-many-branc
                 ledger=ledger,
             )
             trace.llm_verdict(item_id, session_result.response)
-        elif session_result.no_dataflow:
-            no_dataflow += 1
-            trace.no_dataflow_verdict(item_id, session_result.response)
         else:
-            zero_sinks += 1
-            trace.zero_sinks_verdict(item_id, session_result.response)
+            prechecked[_trace_precheck_verdict(trace, item_id, session_result)] += 1
         record = _record_from_session(item_id, session_result)
         findings.append_session(endpoint, record)
         verdict_counts[session_result.response.verdict] += 1
@@ -320,11 +342,14 @@ def _drive(  # pylint: disable=too-many-arguments,too-many-locals,too-many-branc
         digest.record_item(session_result.response, session_result.kb_responses)
         trace.item_completed(item_id, endpoint, record)
 
-        # Forced inconclusive => re-enqueue at the back per \u00a72.4.
-        # ``requeue_back`` bypasses the pair-edge dedup set; without it
-        # a pop-and-retry would be silently swallowed as a duplicate.
+        # Forced inconclusive => re-enqueue at the back per \u00a72.4, once :
+        # a timeout is settled as is ( a retry runs the same slow queries ),
+        # any other forced inconclusive ( an invalid reply, a failed call )
+        # gets one more session. ``requeue_back`` bypasses the pair-edge
+        # dedup set; without it a pop-and-retry would be silently
+        # swallowed as a duplicate.
         if session_result.forced_inconclusive:
-            queue.requeue_back(endpoint)
+            _retry_forced(queue, endpoint, session_result, retried)
         elif _search_goes_on(session_result, ledger, len(findings.get(endpoint)), config):
             # The model could not settle it, and pairs are left : another
             # session picks up where this one stopped ( the ledger ).
@@ -343,9 +368,22 @@ def _drive(  # pylint: disable=too-many-arguments,too-many-locals,too-many-branc
         queue_remaining=len(queue),
         trace_root=trace.root,
         verdict_counts=verdict_counts,
-        zero_sinks=zero_sinks,
-        no_dataflow=no_dataflow,
+        zero_sinks=prechecked["zero_sinks"],
+        no_dataflow=prechecked["no_dataflow"],
+        access_checked=prechecked["access_checked"],
     )
+
+
+def _trace_precheck_verdict(trace: ScanTrace, item_id: int, result: SessionResult) -> str:
+    """Trace the verdict of a pre-check ( no LLM session ), and name the pre-check."""
+    if result.no_dataflow:
+        trace.no_dataflow_verdict(item_id, result.response)
+        return "no_dataflow"
+    if result.access_checked:
+        trace.access_checked_verdict(item_id, result.response)
+        return "access_checked"
+    trace.zero_sinks_verdict(item_id, result.response)
+    return "zero_sinks"
 
 
 def _search_goes_on(
@@ -358,6 +396,7 @@ def _search_goes_on(
         result.response.verdict is Verdict.INCONCLUSIVE
         and not result.zero_sinks
         and not result.no_dataflow
+        and not result.access_checked
         and bool(ledger.untried_pairs())
         and sessions_so_far < config.max_sessions_per_endpoint
     )

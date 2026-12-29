@@ -72,3 +72,11 @@ services:
   frontjs:
     ports:
       - "5009:3000"
+
+  frontphp:
+    ports:
+      - "5010:5000"
+
+  frontts:
+    ports:
+      - "5011:3000"
