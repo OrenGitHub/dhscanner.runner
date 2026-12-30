@@ -151,6 +151,15 @@ class DataflowLedger:
     def found_paths(self) -> int:
         return sum(1 for path in self._tried.values() if path is not None)
 
+    def found_pairs(self) -> list[tuple[dict[str, typing.Any], dict[str, typing.Any]]]:
+        """( input location, sink match ) of every pair with a path, whose
+        input and sink the ledger knows ( the sink match carries its kind )."""
+        return [
+            (self._inputs[src]["location"], self._sinks[dst])
+            for (src, dst), path in self._tried.items()
+            if path is not None and src in self._inputs and dst in self._sinks
+        ]
+
     def prompt_section(self, max_untried_shown: int = 40) -> typing.Optional[str]:
         """The user prompt section, or ``None`` before any sink is known."""
         if not self._sinks:

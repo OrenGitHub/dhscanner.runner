@@ -51,6 +51,7 @@ class Event(str):
     LLM_VERDICT = "llm_verdict"
     ZERO_SINKS_VERDICT = "zero_sinks_verdict"
     NO_DATAFLOW_VERDICT = "no_dataflow_verdict"
+    ACCESS_CHECKED_VERDICT = "access_checked_verdict"
     ENQUEUE = "enqueue"
     DIGEST_SNAPSHOT = "digest_snapshot"
     ITEM_COMPLETED = "item_completed"
@@ -178,6 +179,14 @@ class ScanTrace:
     def no_dataflow_verdict(self, item_id: int, response: LlmResponse) -> None:
         self._emit(
             Event.NO_DATAFLOW_VERDICT,
+            item=item_id,
+            verdict=response.verdict.value,
+            reason_for_verdict=response.reason_for_verdict,
+        )
+
+    def access_checked_verdict(self, item_id: int, response: LlmResponse) -> None:
+        self._emit(
+            Event.ACCESS_CHECKED_VERDICT,
             item=item_id,
             verdict=response.verdict.value,
             reason_for_verdict=response.reason_for_verdict,
