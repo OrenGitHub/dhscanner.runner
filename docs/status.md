@@ -7,7 +7,7 @@ Last updated: 2026-11-13
 What a user runs, nothing else:
 
 ```powershell
-docker compose --env-file .env -f compose/compose.base.yaml -f compose/compose.app.yaml -f compose/compose.fronts.yaml -f compose/compose.prebuilt.yaml -f compose/compose.workers.yaml -f compose/compose.agent.yaml up -d
+docker compose -f prebuilt.yaml up -d
 python -m cli run --create_knowledge_base_from ../DSpace --ignore_testing_code true
 python -m agent.loop --use_kb /tmp/kb_XXXXXXXX1-0.pl --max-items 5 -v
 ```
@@ -775,7 +775,7 @@ It needed one fix per layer :
 
 Measured through the plain user flow : `SelectHttpHandlers` returns **156** handlers ( 24 Get, 21 Post, 111 Unknown ), now a CI floor ( `tests/kbapi/weblate_endpoints.py` ).
 Left : `Match` statements ( `accounts/views.py`, `trans/views/edit.py`, `trans/views/basic.py` : ~61 routes ), `include(...)` url prefixes, DRF routers, views wrapped in `urls.py` ( `management_permission_required(view)` ), and class-based views that inherit every verb from django's generic views ( 30 classes ).
-`compose/compose.services-dev.yaml` runs codegen / kbgen / queryengine from source, like `compose.parsers-dev.yaml` does for parsers.
+`source.yaml` ( `compose/compose.source.yaml` ) runs parsers / codegen / kbgen / queryengine from source.
 
 ## Weblate: random 5 ( 2026-10-29 ) : 0 endpoints
 

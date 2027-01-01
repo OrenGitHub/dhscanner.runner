@@ -20,12 +20,7 @@ jobs:
 
       - name: clone dhscanner.vps (with submodules)
         run: |
-          docker compose \
-          -f ./compose/compose.base.yaml \
-          -f ./compose/compose.app.yaml \
-          -f ./compose/compose.fronts.yaml \
-          -f ./compose/compose.prebuilt.yaml \
-          -f ./compose/compose.workers.yaml up -d
+          docker compose -f prebuilt.yaml up -d
 
       - name: wait for dhscanner.vps to be ready
         run: |
@@ -64,12 +59,7 @@ jobs:
           # exact facts + anchor code region ( apps/web/app/api/v1/auth.ts:8-9 ).
           # Guards the two new kbgen extractors ( kb_gated_return/2 and
           # kb_const_null/1 ) plus the corroborating call-site context.
-          compose="docker compose \
-            -f ./compose/compose.base.yaml \
-            -f ./compose/compose.app.yaml \
-            -f ./compose/compose.fronts.yaml \
-            -f ./compose/compose.prebuilt.yaml \
-            -f ./compose/compose.workers.yaml"
+          compose="docker compose -f prebuilt.yaml"
           echo "copying KB from queryengine:${formbricks_kb_path}"
           $compose cp "queryengine:${formbricks_kb_path}" ./formbricks_kb.pl
           echo "KB lines: $(wc -l < formbricks_kb.pl)"
@@ -106,12 +96,7 @@ jobs:
           # value ) this step fails.
           # See tests/expected/facts/formbricks/http_responses.txt for
           # the exact facts + source anchors.
-          compose="docker compose \
-            -f ./compose/compose.base.yaml \
-            -f ./compose/compose.app.yaml \
-            -f ./compose/compose.fronts.yaml \
-            -f ./compose/compose.prebuilt.yaml \
-            -f ./compose/compose.workers.yaml"
+          compose="docker compose -f prebuilt.yaml"
           echo "copying KB from queryengine:${formbricks_kb_path}"
           $compose cp "queryengine:${formbricks_kb_path}" ./formbricks_kb.pl
           echo "KB lines: $(wc -l < formbricks_kb.pl)"
@@ -156,12 +141,7 @@ jobs:
           #       sensor for that half).
           #   (c) `kb_func_def/4` still fires for the arrow-function
           #       shape of `getUploadSignedUrl` (const F = async (...) => {...}).
-          compose="docker compose \
-            -f ./compose/compose.base.yaml \
-            -f ./compose/compose.app.yaml \
-            -f ./compose/compose.fronts.yaml \
-            -f ./compose/compose.prebuilt.yaml \
-            -f ./compose/compose.workers.yaml"
+          compose="docker compose -f prebuilt.yaml"
           echo "copying KB from queryengine:${formbricks_kb_path}"
           $compose cp "queryengine:${formbricks_kb_path}" ./formbricks_kb.pl
           echo "KB lines: $(wc -l < formbricks_kb.pl)"
@@ -211,12 +191,7 @@ jobs:
           #       emits one `kb_const_string` per literal segment.
           # If ANY of those regresses, the const-string facts below
           # will not appear in the KB and this step fails.
-          compose="docker compose \
-            -f ./compose/compose.base.yaml \
-            -f ./compose/compose.app.yaml \
-            -f ./compose/compose.fronts.yaml \
-            -f ./compose/compose.prebuilt.yaml \
-            -f ./compose/compose.workers.yaml"
+          compose="docker compose -f prebuilt.yaml"
           echo "copying KB from queryengine:${formbricks_kb_path}"
           $compose cp "queryengine:${formbricks_kb_path}" ./formbricks_kb.pl
           echo "KB lines: $(wc -l < formbricks_kb.pl)"
@@ -334,12 +309,7 @@ jobs:
           # scans a Java corpus ( sickchill / idurar / memos / formbricks
           # are Python / JS / Go / TS respectively ), so no collision
           # with pre-existing logger rows is possible.
-          compose="docker compose \
-            -f ./compose/compose.base.yaml \
-            -f ./compose/compose.app.yaml \
-            -f ./compose/compose.fronts.yaml \
-            -f ./compose/compose.prebuilt.yaml \
-            -f ./compose/compose.workers.yaml"
+          compose="docker compose -f prebuilt.yaml"
           # Dump every log row for this file so a failing run has the
           # full forensic trail inline ( context, language, more_details --
           # the last column carries the parse-error location when the
@@ -401,12 +371,7 @@ jobs:
           # lifts it into the scope of the class methods, so `log.error` at
           # :73-75 resolves through the field's initializer type instead of
           # `Unknown.error`. See tests/expected/facts/dspace/oidc_data_members.txt.
-          compose="docker compose \
-            -f ./compose/compose.base.yaml \
-            -f ./compose/compose.app.yaml \
-            -f ./compose/compose.fronts.yaml \
-            -f ./compose/compose.prebuilt.yaml \
-            -f ./compose/compose.workers.yaml"
+          compose="docker compose -f prebuilt.yaml"
           echo "copying KB from queryengine:${dspace_oidc_kb_path}"
           $compose cp "queryengine:${dspace_oidc_kb_path}" ./dspace_oidc_kb.pl
           echo "KB lines: $(wc -l < dspace_oidc_kb.pl)"
@@ -441,12 +406,7 @@ jobs:
           # The open redirect at :71 and the sendError at :76-77 sit in the
           # then / else parts of the :69 host check. See
           # tests/expected/facts/dspace/oidc_gadget_facts.txt.
-          compose="docker compose \
-            -f ./compose/compose.base.yaml \
-            -f ./compose/compose.app.yaml \
-            -f ./compose/compose.fronts.yaml \
-            -f ./compose/compose.prebuilt.yaml \
-            -f ./compose/compose.workers.yaml"
+          compose="docker compose -f prebuilt.yaml"
           $compose cp "queryengine:${dspace_oidc_kb_path}" ./dspace_oidc_kb.pl
           missing=0
           total=0
@@ -477,12 +437,7 @@ jobs:
           # ( through Utils.getHostName ), sendRedirect sits in its then
           # part and sendError in its else part. queryengine is internal to
           # the compose network, so the stdlib-only checker runs inside `app`.
-          compose="docker compose \
-            -f ./compose/compose.base.yaml \
-            -f ./compose/compose.app.yaml \
-            -f ./compose/compose.fronts.yaml \
-            -f ./compose/compose.prebuilt.yaml \
-            -f ./compose/compose.workers.yaml"
+          compose="docker compose -f prebuilt.yaml"
           kb_location=$(basename "${dspace_oidc_kb_path}" .pl)
           $compose exec -T app python - "$kb_location" < tests/kbapi/oidc_guard.py
 
@@ -512,12 +467,7 @@ jobs:
           # `request.getParameter("redirectUrl")` is user input, and flows
           # into its `sendRedirect`. See
           # tests/expected/facts/dspace/login_filters_user_inputs.txt.
-          compose="docker compose \
-            -f ./compose/compose.base.yaml \
-            -f ./compose/compose.app.yaml \
-            -f ./compose/compose.fronts.yaml \
-            -f ./compose/compose.prebuilt.yaml \
-            -f ./compose/compose.workers.yaml"
+          compose="docker compose -f prebuilt.yaml"
           $compose cp tests/prolog/servlet_user_input.pl queryengine:/tmp/servlet_user_input.pl
           $compose exec -T -w /queryengine queryengine swipl /tmp/servlet_user_input.pl -- "${dspace_login_filters_kb_path}" | tee login_filters_raw.log
           grep -E '^(USER_INPUT|OPEN_REDIRECT): ' login_filters_raw.log | sort > login_filters.actual
@@ -539,12 +489,7 @@ jobs:
           # SelectSanitizers from each filter's getParameter to its
           # sendRedirect : the equalsAny host check, sendRedirect in its
           # then part, sendError in its else part.
-          compose="docker compose \
-            -f ./compose/compose.base.yaml \
-            -f ./compose/compose.app.yaml \
-            -f ./compose/compose.fronts.yaml \
-            -f ./compose/compose.prebuilt.yaml \
-            -f ./compose/compose.workers.yaml"
+          compose="docker compose -f prebuilt.yaml"
           kb_location=$(basename "${dspace_login_filters_kb_path}" .pl)
           $compose exec -T app python - "$kb_location" < tests/kbapi/login_filters_guard.py
 
@@ -567,12 +512,7 @@ jobs:
         run: |
           # SelectHttpHandlers returns both handlers as Authenticated, with
           # their @PreAuthorize annotation and expression as evidence.
-          compose="docker compose \
-            -f ./compose/compose.base.yaml \
-            -f ./compose/compose.app.yaml \
-            -f ./compose/compose.fronts.yaml \
-            -f ./compose/compose.prebuilt.yaml \
-            -f ./compose/compose.workers.yaml"
+          compose="docker compose -f prebuilt.yaml"
           kb_location=$(basename "${dspace_harvester_kb_path}" .pl)
           $compose exec -T app python - "$kb_location" < tests/kbapi/harvester_auth.py
 
@@ -685,12 +625,7 @@ jobs:
           # LATEST JAVA job in the DB -- which, because this step runs
           # AFTER the full-repo scan, is the full-repo scan's job -- so
           # the single-file sensor's row is not double-counted.
-          compose="docker compose \
-            -f ./compose/compose.base.yaml \
-            -f ./compose/compose.app.yaml \
-            -f ./compose/compose.fronts.yaml \
-            -f ./compose/compose.prebuilt.yaml \
-            -f ./compose/compose.workers.yaml"
+          compose="docker compose -f prebuilt.yaml"
           job_id=$($compose exec -T logger psql -U user -d logs -tA -c \
             "SELECT job_id FROM logs \
              WHERE language='JAVA' AND context='UPLOADED_FILE_RECEIVED' \
@@ -756,12 +691,7 @@ jobs:
           # @RequestParam token -> inherited BaseController#redirectTo ( same
           # package super ) -> ResponseEntity.status(..).location(uri), the
           # spring open redirect sink ( predicates v1.8.0 ).
-          compose="docker compose \
-            -f ./compose/compose.base.yaml \
-            -f ./compose/compose.app.yaml \
-            -f ./compose/compose.fronts.yaml \
-            -f ./compose/compose.prebuilt.yaml \
-            -f ./compose/compose.workers.yaml"
+          compose="docker compose -f prebuilt.yaml"
           kb_location=$(basename "${thingsboard_auth_kb_path}" .pl)
           $compose exec -T app python - "$kb_location" < tests/kbapi/thingsboard_auth_redirect.py
 
@@ -791,12 +721,7 @@ jobs:
           # parser handles Match statements ( #128 ), 214 once absolute
           # 1st party imports resolve to the exact file ( #131 ). Raise
           # the floor as more patterns land ( include() prefixes, DRF ).
-          compose="docker compose \
-            -f ./compose/compose.base.yaml \
-            -f ./compose/compose.app.yaml \
-            -f ./compose/compose.fronts.yaml \
-            -f ./compose/compose.prebuilt.yaml \
-            -f ./compose/compose.workers.yaml"
+          compose="docker compose -f prebuilt.yaml"
           kb_location=$(basename "${weblate_kb_path}" .pl)
           $compose exec -T app python - "$kb_location" < tests/kbapi/weblate_endpoints.py
 
@@ -824,7 +749,7 @@ jobs:
           # SelectHttpHandlers is the agent's seed query : 0 handlers on
           # Discourse before #138, 1,290 now. Raise the floor as more
           # controllers parse.
-          compose="docker compose             -f ./compose/compose.base.yaml             -f ./compose/compose.app.yaml             -f ./compose/compose.fronts.yaml             -f ./compose/compose.prebuilt.yaml             -f ./compose/compose.workers.yaml"
+          compose="docker compose -f prebuilt.yaml"
           kb_location=$(basename "${discourse_kb_path}" .pl)
           $compose exec -T app python - "$kb_location" < tests/kbapi/discourse_endpoints.py
 
@@ -834,7 +759,7 @@ jobs:
           # to its assignment in config/initializers/000-mini_sql.rb, whose
           # class has the 3rd party super MiniSql::ActiveRecordPostgres::Connection.
           # 6 sinks before #142 / #146, 1,158 now ( 1,152 of them Ruby ).
-          compose="docker compose             -f ./compose/compose.base.yaml             -f ./compose/compose.app.yaml             -f ./compose/compose.fronts.yaml             -f ./compose/compose.prebuilt.yaml             -f ./compose/compose.workers.yaml"
+          compose="docker compose -f prebuilt.yaml"
           $compose cp tests/prolog/sqli_sinks.pl queryengine:/tmp/sqli_sinks.pl
           $compose exec -T -w /queryengine queryengine swipl /tmp/sqli_sinks.pl -- "${discourse_kb_path}" 1100
 
@@ -844,7 +769,7 @@ jobs:
           # ActionController::Base is user input. A + B : control flow to
           # the sql sinks, user input, no dataflow ; C ( Admin::UsersController
           # #penalty_history ) : params[:user_id].to_i flows into DB.exec.
-          compose="docker compose             -f ./compose/compose.base.yaml             -f ./compose/compose.app.yaml             -f ./compose/compose.fronts.yaml             -f ./compose/compose.prebuilt.yaml             -f ./compose/compose.workers.yaml"
+          compose="docker compose -f prebuilt.yaml"
           kb_location=$(basename "${discourse_kb_path}" .pl)
           $compose exec -T app python - "$kb_location" < tests/kbapi/discourse_user_input.py
 
@@ -874,12 +799,7 @@ jobs:
           # the file did not parse ( the :return symbol ), the rescue body
           # was dropped and `return_to = params[:return] or raise` lost its
           # target.
-          compose="docker compose \
-            -f ./compose/compose.base.yaml \
-            -f ./compose/compose.app.yaml \
-            -f ./compose/compose.fronts.yaml \
-            -f ./compose/compose.prebuilt.yaml \
-            -f ./compose/compose.workers.yaml"
+          compose="docker compose -f prebuilt.yaml"
           kb_location=$(basename "${huginn_kb_path}" .pl)
           $compose exec -T app python - "$kb_location" < tests/kbapi/huginn_events_redirect.py
 

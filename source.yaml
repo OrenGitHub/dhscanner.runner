@@ -1,0 +1,15 @@
+# The full stack, with every service built from source ( any machine ) :
+#
+#   docker compose -f source.yaml up -d --build
+#
+# On x86-64, prebuilt.yaml skips the Haskell builds.
+name: compose
+
+include:
+  - path:
+      - compose/compose.base.yaml
+      - compose/compose.app.yaml
+      - compose/compose.fronts.yaml
+      - compose/compose.source.yaml
+      - compose/compose.workers.yaml
+      - compose/compose.agent.yaml
