@@ -17,7 +17,8 @@ import pathlib
 import sys
 
 from agent.loop.kbapi import DEFAULT_QUERY_TIMEOUT_SECONDS, DEFAULT_SEED_QUERY_TIMEOUT_SECONDS
-from agent.loop.loop import ScanConfig, run_scan
+from agent.loop.loop import ScanConfig
+from agent.loop.parallel import DEFAULT_NUM_AGENTS, MAX_NUM_AGENTS, run_parallel_scan
 from agent.loop.session import (
     DEFAULT_DATAFLOW_CHECK_MAX_NUM_PAIRS,
     DEFAULT_ENQUEUE_BUDGET,
@@ -125,6 +126,16 @@ def _build_parser() -> argparse.ArgumentParser:
         help="per-openai-call timeout, within the per-session wall clock",
     )
     parser.add_argument(
+        "--num-agents",
+        type=_num_agents,
+        default=DEFAULT_NUM_AGENTS,
+        metavar="N",
+        help=(
+            "agents running in parallel, one process each : the endpoints are "
+            f"dealt between them ( 1 .. {MAX_NUM_AGENTS}, default: {DEFAULT_NUM_AGENTS} )"
+        ),
+    )
+    parser.add_argument(
         "--max-items",
         type=_positive_int,
         default=None,
@@ -219,7 +230,8 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar="DIR",
         help=(
             "where to write the ScanTrace (default: "
-            "agent/.scan_traces/<kb-basename>/<timestamp>/)"
+            "agent/.scan_traces/<kb-basename>/<timestamp>/), "
+            "one agent-<k>/ inside per agent when there are several"
         ),
     )
     parser.add_argument(
@@ -239,6 +251,13 @@ def _positive_int(raw: str) -> int:
         raise argparse.ArgumentTypeError(f"not an int: {raw}") from exc
     if value < 1:
         raise argparse.ArgumentTypeError(f"must be >= 1, got {value}")
+    return value
+
+
+def _num_agents(raw: str) -> int:
+    value = _positive_int(raw)
+    if value > MAX_NUM_AGENTS:
+        raise argparse.ArgumentTypeError(f"must be <= {MAX_NUM_AGENTS}, got {value}")
     return value
 
 
@@ -311,7 +330,7 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     try:
-        result = run_scan(config)
+        result = run_parallel_scan(config, args.num_agents)
     except RuntimeError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -325,6 +344,9 @@ def main(argv: list[str] | None = None) -> int:
     print(f"  trace root         : {result.trace_root}")
     for verdict, count in sorted(result.verdict_counts.items(), key=lambda kv: kv[0].value):
         print(f"  verdict[{verdict.value:<13}]: {count}")
+    if result.failed_agents:
+        print(f"error: {result.failed_agents} agent(s) failed, their endpoints are missing above", file=sys.stderr)
+        return 1
     return 0
 
 

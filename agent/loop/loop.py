@@ -95,6 +95,9 @@ class ScanConfig:
     # Seed only these endpoints, in this order ( ``<filename>:<line>`` of
     # the handler ). ``None`` -> the whole seeded surface.
     endpoints: typing.Optional[tuple[str, ...]] = None
+    # Already seeded : take these as the initial queue, as is, with no seed
+    # query ( one agent's share, agent/loop/parallel.py ).
+    seeded: typing.Optional[tuple[EndpointRef, ...]] = None
     # An `inconclusive` endpoint with untried input x sink pairs goes back
     # on the queue, up to this many sessions on it ( agent/loop/ledger.py ).
     max_sessions_per_endpoint: int = 10
@@ -128,6 +131,8 @@ class ScanResult:
     no_dataflow: int = 0
     # Items settled access checked, without an LLM session.
     access_checked: int = 0
+    # Agents that crashed ( agent/loop/parallel.py ) : their items are missing.
+    failed_agents: int = 0
 
 
 # ---------------------------------------------------------------------------
@@ -151,17 +156,21 @@ def _retry_forced(
         queue.requeue_back(endpoint)
 
 
+def require_openai_api_key() -> None:
+    if not openai_api_key_present():
+        raise RuntimeError(
+            "OPENAI_API_KEY not set in the environment; cannot run fresh LLM "
+            "sessions. Export it or load it from a .env file first."
+        )
+
+
 def run_scan(config: ScanConfig) -> ScanResult:  # pylint: disable=too-many-locals
     """Drive the three-actor runtime end-to-end on one kb snapshot.
 
     The function is intentionally boring: every meaningful decision
     is isolated in a helper. The body reads as the \u00a74.6 ritual.
     """
-    if not openai_api_key_present():
-        raise RuntimeError(
-            "OPENAI_API_KEY not set in the environment; cannot run fresh LLM "
-            "sessions. Export it or load it from a .env file first."
-        )
+    require_openai_api_key()
 
     kbapi = KbapiClient(
         config.kb_location,
@@ -185,10 +194,8 @@ def run_scan(config: ScanConfig) -> ScanResult:  # pylint: disable=too-many-loca
             queue=queue,
             digest=digest,
             trace=trace,
-            kbapi=kbapi,
+            seeded=seed_endpoints(kbapi, config),
             random_order=config.random_order,
-            endpoints=config.endpoints,
-            seed_timeout_s=config.seed_query_timeout_s,
         )
         return _drive(
             queue=queue,
@@ -207,22 +214,31 @@ def run_scan(config: ScanConfig) -> ScanResult:  # pylint: disable=too-many-loca
 # ---------------------------------------------------------------------------
 
 
-def _seed(  # pylint: disable=too-many-arguments
+def seed_endpoints(kbapi: KbapiClient, config: ScanConfig) -> list[EndpointRef]:
+    """The initial queue, in order : given as is, or from the seed query."""
+    if config.seeded is not None:
+        return list(config.seeded)
+    seeded = seed_initial_queue(
+        kbapi,
+        random_order=config.random_order,
+        timeout_seconds=config.seed_query_timeout_s,
+    )
+    if config.endpoints is not None:
+        seeded = select_endpoints(seeded, config.endpoints)
+    return seeded
+
+
+def _seed(
     *,
     queue: TwoLaneDeque,
     digest: ScanDigest,
     trace: ScanTrace,
-    kbapi: KbapiClient,
+    seeded: list[EndpointRef],
     random_order: bool,
-    endpoints: typing.Optional[tuple[str, ...]] = None,
-    seed_timeout_s: int = DEFAULT_SEED_QUERY_TIMEOUT_SECONDS,
 ) -> None:
     # ``findings`` is intentionally absent here: seed-time entries live
     # on the queue + digest only; the per-endpoint history is populated
     # by the first fresh session on each endpoint (\u00a74.6 ritual).
-    seeded = seed_initial_queue(kbapi, random_order=random_order, timeout_seconds=seed_timeout_s)
-    if endpoints is not None:
-        seeded = select_endpoints(seeded, endpoints)
     for ref in seeded:
         queue.push_back(ref)
     digest.bootstrap_from_seed(seeded)
