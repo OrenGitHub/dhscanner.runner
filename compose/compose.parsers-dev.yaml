@@ -6,14 +6,9 @@
 # JavaParser.y / JavaLexer.x / JavaParserActions.hs ( or any of the other
 # per-language grammars ) actually land in the running `parsers` container.
 #
-# Append it LAST on the compose chain so it wins over compose.prebuilt.yaml :
+# Append it after prebuilt.yaml so it wins :
 #
-#   docker compose --env-file .env \
-#     -f ./compose/compose.base.yaml \
-#     -f ./compose/compose.app.yaml \
-#     -f ./compose/compose.fronts.yaml \
-#     -f ./compose/compose.prebuilt.yaml \
-#     -f ./compose/compose.workers.yaml \
+#   docker compose -f prebuilt.yaml \
 #     -f ./compose/compose.parsers-dev.yaml \
 #     build parsers
 #

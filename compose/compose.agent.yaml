@@ -7,16 +7,7 @@
 # republishes its port 3000 to the host so the python drivers can
 # connect.
 #
-# Add this file to the -f list ONLY when driving the host-side agent:
-#
-#   docker compose --env-file .env \
-#     -f compose/compose.base.yaml \
-#     -f compose/compose.app.yaml \
-#     -f compose/compose.fronts.yaml \
-#     -f compose/compose.prebuilt.yaml \
-#     -f compose/compose.workers.yaml \
-#     -f compose/compose.agent.yaml \
-#     up -d
+# Included by prebuilt.yaml and source.yaml at the repo root.
 #
 # The kb creation itself ( python -m cli run --create_knowledge_base_from )
 # does not need this file : the FastAPI app at :8000 reaches queryengine
