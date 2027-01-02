@@ -107,16 +107,27 @@ jobs:
 
       - name: run the agent loop on the vulnerable endpoints
         run: |
+          # 5 times : the paths are always the same, the verdicts may not be
           controllers=Presentation/Nop.Web/Areas/Admin/Controllers
-          python -m agent.loop --use_kb "$kb_path" --model "$MODEL" --num-agents 3 --save_sarif_to known.sarif -v --endpoints \
-            "$controllers/SettingController.cs:1830" \
-            "$controllers/ProductController.cs:2315" \
-            "$controllers/ProductController.cs:2402"
+          for run in 1 2 3 4 5; do
+            python -m agent.loop --use_kb "$kb_path" --model "$MODEL" --num-agents 3 --save_sarif_to "known-$run.sarif" -v --endpoints \
+              "$controllers/SettingController.cs:1830" \
+              "$controllers/ProductController.cs:2315" \
+              "$controllers/ProductController.cs:2402"
+          done
 
       - name: assert the known findings are in the SARIF
-        run: python tests/sarif/assert_contains.py tests/expected/sarif/nopcommerce.sarif known.sarif
+        run: |
+          status=0
+          for run in 1 2 3 4 5; do
+            echo "run $run"
+            python tests/sarif/assert_contains.py tests/expected/sarif/nopcommerce.sarif "known-$run.sarif" || status=1
+          done
+          exit $status
 
       - name: run the agent loop on every endpoint
+        # a missed verdict above does not hide the numbers of the full loop
+        if: ${{ !cancelled() && env.kb_path != '' }}
         run: |
           # the log names the endpoints : keep it here, print the summary
           python tests/sarif/progress.py full-traces &
@@ -129,4 +140,5 @@ jobs:
           exit $status
 
       - name: assert the known findings are in the full SARIF
+        if: ${{ !cancelled() && env.kb_path != '' }}
         run: python tests/sarif/assert_contains.py tests/expected/sarif/nopcommerce.sarif full.sarif

@@ -350,6 +350,11 @@ def _drive(  # pylint: disable=too-many-arguments,too-many-locals,too-many-branc
         record = _record_from_session(item_id, session_result)
         findings.append_session(endpoint, record)
         verdict_counts[session_result.response.verdict] += 1
+        _log.info(
+            "%s %s : %s",
+            session_result.response.verdict.value, endpoint.endpoint_id,
+            session_result.response.reason_for_verdict,
+        )
         suspicious[endpoint.endpoint_id] = _findings_of(endpoint, session_result, ledger)
 
         _reify_enqueues(
