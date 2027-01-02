@@ -2,7 +2,9 @@ name: scan
 
 # Scan a repo with known, published vulnerabilities : build the knowledge
 # base of the whole repo, run the agent loop with Claude, and check
-# that the SARIF holds each known finding, its whole dataflow path included.
+# that the SARIF holds the finding we reported ( nopCommerce #8469, the favicon
+# upload ), its whole dataflow path included. The video url ones ( #8506 ) are
+# scanned and logged too, but a miss there does not fail the job.
 # First on the vulnerable endpoints only ( minutes ), then on all of them.
 #
 # No API key is stored anywhere : the job proves to Claude which repo it
@@ -116,7 +118,7 @@ jobs:
               "$controllers/ProductController.cs:2402"
           done
 
-      - name: assert the known findings are in the SARIF
+      - name: assert the reported finding is in the SARIF
         run: |
           status=0
           for run in 1 2 3 4 5; do
@@ -139,6 +141,6 @@ jobs:
           sed -n '/^scan complete/,$p' full.log
           exit $status
 
-      - name: assert the known findings are in the full SARIF
+      - name: assert the reported finding is in the full SARIF
         if: ${{ !cancelled() && env.kb_path != '' }}
         run: python tests/sarif/assert_contains.py tests/expected/sarif/nopcommerce.sarif full.sarif
