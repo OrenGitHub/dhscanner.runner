@@ -28,12 +28,14 @@ import requests
 
 
 CLAUDE_MODEL_PREFIX: typing.Final[str] = "claude-"
+_CLAUDE_HAIKU_PREFIX: typing.Final[str] = "claude-haiku-"
 
 # Thinking counts too.
 _CLAUDE_MAX_TOKENS: typing.Final[int] = 16_000
 _CLAUDE_EFFORT: typing.Final[typing.Literal["medium"]] = "medium"
 # Reading code for vulnerabilities can trip a safety classifier : a
 # declined request then runs on the model Anthropic recommends for it.
+# Haiku has no such fallback : there, a refusal ends the session.
 _CLAUDE_FALLBACK_BETA: typing.Final[str] = "server-side-fallback-2026-07-01"
 _CLAUDE_AUDIENCE: typing.Final[str] = "https://api.anthropic.com"
 _GITHUB_OIDC_ENV: typing.Final[tuple[str, ...]] = (
@@ -223,9 +225,9 @@ class ClaudeConversation:
                 "format": {"type": "json_schema", "schema": reply_schema},
             },
             "cache_control": {"type": "ephemeral"},
-            "betas": [_CLAUDE_FALLBACK_BETA],
-            "fallbacks": "default",
         }
+        if not model.startswith(_CLAUDE_HAIKU_PREFIX):
+            self._kwargs |= {"betas": [_CLAUDE_FALLBACK_BETA], "fallbacks": "default"}
         self._messages: list[dict[str, typing.Any]] = [{"role": "user", "content": user}]
         self._results: list[dict[str, typing.Any]] = []
 
