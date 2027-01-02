@@ -1,0 +1,133 @@
+{
+  "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "dhscanner",
+          "informationUri": "https://github.com/OrenGitHub/dhscanner.runner",
+          "rules": [
+            {
+              "id": "FileOperationRead"
+            }
+          ]
+        }
+      },
+      "results": [
+        {
+          "ruleId": "FileOperationRead",
+          "level": "warning",
+          "message": {
+            "text": "https://github.com/nopSolutions/nopCommerce/issues/8469"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "Libraries/Nop.Services/Plugins/UploadService.cs"
+                },
+                "region": {
+                  "startLine": 411,
+                  "endLine": 411
+                }
+              }
+            }
+          ],
+          "codeFlows": [
+            {
+              "threadFlows": [
+                {
+                  "locations": [
+                    {
+                      "location": {
+                        "physicalLocation": {
+                          "artifactLocation": {
+                            "uri": "Presentation/Nop.Web/Areas/Admin/Controllers/SettingController.cs"
+                          },
+                          "region": {
+                            "startLine": 1832,
+                            "endLine": 1832
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "location": {
+                        "physicalLocation": {
+                          "artifactLocation": {
+                            "uri": "Libraries/Nop.Services/Plugins/UploadService.cs"
+                          },
+                          "region": {
+                            "startLine": 397,
+                            "endLine": 397
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "location": {
+                        "physicalLocation": {
+                          "artifactLocation": {
+                            "uri": "Libraries/Nop.Services/Plugins/UploadService.cs"
+                          },
+                          "region": {
+                            "startLine": 410,
+                            "endLine": 410
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "location": {
+                        "physicalLocation": {
+                          "artifactLocation": {
+                            "uri": "Libraries/Nop.Services/Plugins/UploadService.cs"
+                          },
+                          "region": {
+                            "startLine": 410,
+                            "endLine": 410
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "location": {
+                        "physicalLocation": {
+                          "artifactLocation": {
+                            "uri": "Libraries/Nop.Services/Plugins/UploadService.cs"
+                          },
+                          "region": {
+                            "startLine": 410,
+                            "endLine": 410
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "location": {
+                        "physicalLocation": {
+                          "artifactLocation": {
+                            "uri": "Libraries/Nop.Services/Plugins/UploadService.cs"
+                          },
+                          "region": {
+                            "startLine": 411,
+                            "endLine": 411
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ],
+          "properties": {
+            "endpoint": "POST / @ Presentation/Nop.Web/Areas/Admin/Controllers/SettingController.cs:1830",
+            "sink": "FileStream"
+          }
+        }
+      ]
+    }
+  ]
+}

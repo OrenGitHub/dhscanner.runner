@@ -27,6 +27,7 @@ import json
 import typing
 
 from agent.loop import kbapi
+from agent.loop.sarif import Flow
 
 
 LocationKey = tuple[str, int, int]
@@ -159,6 +160,21 @@ class DataflowLedger:
             for (src, dst), path in self._tried.items()
             if path is not None and src in self._inputs and dst in self._sinks
         ]
+
+    def found_flows(self) -> list[Flow]:
+        """Every path found so far, the pre-check's and the model's. The
+        sink of a pair the model asked on its own may be unknown here."""
+        flows = []
+        for (_, dst), path in self._tried.items():
+            if not path:
+                continue
+            sink = self._sinks.get(dst, {})
+            flows.append(Flow(
+                sink_kind=str(sink.get("kind") or "Unknown"),
+                sink_name=str(sink.get("qualifiedName") or ""),
+                steps=tuple((p["filename"], p["lineStart"], p["lineEnd"]) for p in path),
+            ))
+        return flows
 
     def prompt_section(self, max_untried_shown: int = 40) -> typing.Optional[str]:
         """The user prompt section, or ``None`` before any sink is known."""

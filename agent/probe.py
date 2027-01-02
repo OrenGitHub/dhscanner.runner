@@ -56,14 +56,15 @@ except ImportError:
 from agent.loop.digest import ScanDigest
 from agent.loop.findings import FindingsStore
 from agent.loop.kbapi import KbapiClient
+from agent.loop.llm import missing_credentials
 from agent.loop.queue import TwoLaneDeque
 from agent.loop.seeder import seed_initial_queue
 from agent.loop.session import (
     DEFAULT_ENQUEUE_BUDGET,
     DEFAULT_KBAPI_QUERY_BUDGET,
-    DEFAULT_OPENAI_TIMEOUT_SECONDS,
+    DEFAULT_LLM_TIMEOUT_SECONDS,
+    DEFAULT_MODEL,
     DEFAULT_WALL_CLOCK_SECONDS,
-    openai_api_key_present,
     run_item_session,
 )
 from agent.loop.trace import ScanTrace, default_trace_root
@@ -113,8 +114,8 @@ def _parse_args(argv: typing.Optional[list[str]] = None) -> argparse.Namespace:
                    help=f"max pair-edge enqueues (default: {DEFAULT_ENQUEUE_BUDGET})")
     p.add_argument("--wall-clock-s", type=float, default=DEFAULT_WALL_CLOCK_SECONDS,
                    help=f"per-session wall-clock bound (default: {DEFAULT_WALL_CLOCK_SECONDS:.0f})")
-    p.add_argument("--openai-timeout-s", type=float, default=DEFAULT_OPENAI_TIMEOUT_SECONDS,
-                   help=f"per-openai-call timeout (default: {DEFAULT_OPENAI_TIMEOUT_SECONDS:.0f})")
+    p.add_argument("--llm-timeout-s", "--openai-timeout-s", type=float, default=DEFAULT_LLM_TIMEOUT_SECONDS,
+                   help=f"per-LLM-call timeout (default: {DEFAULT_LLM_TIMEOUT_SECONDS:.0f})")
     args = p.parse_args(argv)
     if (args.handler_file is None) != (args.handler_line is None):
         p.error("--handler-file and --handler-line go together")
@@ -326,8 +327,9 @@ def _print_session_summary(session_result, trace_root: pathlib.Path) -> None:
 
 def main(argv: typing.Optional[list[str]] = None) -> int:
     args = _parse_args(argv)
-    if not openai_api_key_present():
-        print("error: OPENAI_API_KEY not set; export it or add it to .env", file=sys.stderr)
+    missing = missing_credentials(args.model or DEFAULT_MODEL)
+    if missing is not None:
+        print(f"error: {missing}", file=sys.stderr)
         return 2
 
     kbapi = KbapiClient(args.kb, url=args.kbapi_url)
@@ -374,7 +376,7 @@ def main(argv: typing.Optional[list[str]] = None) -> int:
             "kbapi_query_budget": args.kbapi_query_budget,
             "enqueue_budget": args.enqueue_budget,
             "wall_clock_seconds": args.wall_clock_s,
-            "openai_timeout_seconds": args.openai_timeout_s,
+            "llm_timeout_seconds": args.llm_timeout_s,
             "trace_hook": _LiveHook(trace, item_id),
         }
         if args.model is not None:
