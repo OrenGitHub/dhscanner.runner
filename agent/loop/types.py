@@ -46,7 +46,7 @@ class Location(pydantic.BaseModel):
 
 
 class EndpointBucket(str, enum.Enum):
-    """Three-way endpoint taxonomy (\u00a74.8 of ``OWASP26_NOTES.md``)."""
+    """Three-way endpoint taxonomy."""
 
     PRE_AUTH = "pre_auth"
     AUTHENTICATED = "authenticated"

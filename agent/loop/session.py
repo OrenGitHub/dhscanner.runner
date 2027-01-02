@@ -719,7 +719,7 @@ def _near_line(typed: dict[str, typing.Any], known: dict[str, typing.Any]) -> bo
 # Zero sinks : no LLM session at all.
 #
 # Most handlers reach no tracked sink, and there the LLM only restates
-# the one kb fact ( 9 of 10 sampled DSpace endpoints, docs/status.md ).
+# the one kb fact ( 9 of 10 sampled DSpace endpoints ).
 # So the loop asks the kb first, and settles 0 sinks as `safe` itself.
 # The pre-check is traced as kbapi call 0, so the LLM's own calls stay
 # 1..N when a sink is found and the session runs as usual.

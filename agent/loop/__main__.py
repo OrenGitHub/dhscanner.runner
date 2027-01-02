@@ -95,7 +95,7 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar="N",
         help=(
             f"max kbapi calls per fresh session (default: "
-            f"{DEFAULT_KBAPI_QUERY_BUDGET}; see docs OWASP_NOTES_FINALIZED.md section 2.4)"
+            f"{DEFAULT_KBAPI_QUERY_BUDGET})"
         ),
     )
     parser.add_argument(
@@ -115,7 +115,7 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar="SECONDS",
         help=(
             f"per-session wall-clock bound (default: "
-            f"{DEFAULT_WALL_CLOCK_SECONDS:.0f}; see docs OWASP_NOTES_FINALIZED.md section 2.4)"
+            f"{DEFAULT_WALL_CLOCK_SECONDS:.0f})"
         ),
     )
     parser.add_argument(

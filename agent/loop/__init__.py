@@ -1,7 +1,7 @@
 """Deterministic LLM<->KB outer loop for dhscanner.
 
-This package is the Python driver referenced in
-``docs/OWASP_NOTES_FINALIZED.md`` \u00a711 (SHIPPED matrix) as
+This package is the Python driver described in
+the OWASP IL 2026 notes \u00a711 (SHIPPED matrix) as
 *"\U0001f40d talk-only Python driver script"*. It implements the
 three-actor runtime (KB / outer loop / LLM) with fresh-session-per-item
 discipline, a two-lane BFS work queue, per-endpoint append-only
