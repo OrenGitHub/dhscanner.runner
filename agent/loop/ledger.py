@@ -1,6 +1,6 @@
 """Per-endpoint dataflow ledger, kept by the outer loop across sessions.
 
-The goal is a real dataflow, from a user input to a sink ( docs/GOAL.md ).
+The goal is a real dataflow, from a user input to a sink.
 A handler with I user inputs and S reachable sinks has I x S candidate
 pairs, and one session only affords a few ``SelectDataFlowPath`` queries :
 Chatwoot ``instagram/callbacks#show`` has 7 inputs x 4 sinks = 28 pairs
