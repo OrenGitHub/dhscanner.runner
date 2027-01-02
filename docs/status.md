@@ -775,7 +775,7 @@ It needed one fix per layer :
 
 Measured through the plain user flow : `SelectHttpHandlers` returns **156** handlers ( 24 Get, 21 Post, 111 Unknown ), now a CI floor ( `tests/kbapi/weblate_endpoints.py` ).
 Left : `Match` statements ( `accounts/views.py`, `trans/views/edit.py`, `trans/views/basic.py` : ~61 routes ), `include(...)` url prefixes, DRF routers, views wrapped in `urls.py` ( `management_permission_required(view)` ), and class-based views that inherit every verb from django's generic views ( 30 classes ).
-`source.yaml` ( `compose/compose.source.yaml` ) runs parsers / codegen / kbgen / queryengine from source.
+`source.yaml` ( `compose/compose.haskell.services.from.source.yaml` ) runs parsers / codegen / kbgen / queryengine from source.
 
 ## Weblate: random 5 ( 2026-10-29 ) : 0 endpoints
 

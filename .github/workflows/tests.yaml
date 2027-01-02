@@ -282,7 +282,7 @@ jobs:
           # shared `Ast.Root` shape.
           #
           # Current state ( dhscanner-parsers 1.1.25-x64 pinned in
-          # compose.prebuilt.yaml ) : `JavaParser.y` is still a stub --
+          # compose.haskell.services.prebuilt.yaml ) : `JavaParser.y` is still a stub --
           # its `program` rule is a verbatim copy from `JsParser.y` and
           # expects an esprima-shaped envelope, which does not match
           # the `{kind, loc, text, children}` tree frontjava emits.

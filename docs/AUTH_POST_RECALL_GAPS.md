@@ -122,7 +122,7 @@ human reviewer) can weigh trust per-match rather than consuming a boolean.
 
 Assumes the compose stack is up (`docker compose --env-file .env -f
 ./compose/compose.base.yaml -f ./compose/compose.app.yaml -f
-./compose/compose.fronts.yaml -f ./compose/compose.prebuilt.yaml -f
+./compose/compose.fronts.yaml -f ./compose/compose.haskell.services.prebuilt.yaml -f
 ./compose/compose.workers.yaml up -d`) and the queryengine was rebuilt
 after the local `dhscanner.core` and `dhscanner.packages/dhscanner.kbapi`
 submodule edits (`docker compose ... build queryengine`).

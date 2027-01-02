@@ -1,5 +1,5 @@
 # The Haskell services, built from the dhscanner.core submodules : the
-# counterpart of compose.prebuilt.yaml, same services and same names.
+# counterpart of compose.haskell.services.prebuilt.yaml, same services and same names.
 # Included by source.yaml at the repo root. Also the way to test an
 # unreleased service change through the plain user flow ( cli scan +
 # agent.loop ). For the grammar loops, see compose.parsers-dev.yaml.
