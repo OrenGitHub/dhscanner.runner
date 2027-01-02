@@ -10,6 +10,6 @@ include:
       - compose/compose.base.yaml
       - compose/compose.app.yaml
       - compose/compose.fronts.yaml
-      - compose/compose.prebuilt.yaml
+      - compose/compose.haskell.services.prebuilt.yaml
       - compose/compose.workers.yaml
       - compose/compose.agent.yaml

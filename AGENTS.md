@@ -116,7 +116,7 @@ downstream CI or leave the diff impossible to review cleanly.
      pointer bump, push to `main` ( queryengine CI publishes the image as
      usual ).
   3. Bump the queryengine image in `dhscanner.core` / runner
-     `compose/compose.prebuilt.yaml`.
+     `compose/compose.haskell.services.prebuilt.yaml`.
   Only the maintainer moves the submodule pointer, so contributor code
   reaches the Dockerhub-privileged queryengine only through a reviewed,
   tagged release. Maintainer changes to the catalogs go through this repo

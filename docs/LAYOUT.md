@@ -47,7 +47,7 @@ YAML/YML have no separate front — the `parsers` service parses them
 directly (`dhscanner.infra/workers/native_parser/main.py` short-circuits
 the HTTP round trip for these).
 
-### `compose.prebuilt.yaml` — Haskell / Prolog analysis core
+### `compose.haskell.services.prebuilt.yaml` — Haskell / Prolog analysis core
 
 | service        | image (committed default)                          | source (submodule, for reading & optional local build)  |
 |----------------|----------------------------------------------------|---------------------------------------------------------|
@@ -87,7 +87,7 @@ glue" between `app`, the fronts, and the analysis core.
 
 ## Prebuilt Haskell images (and how to opt out)
 
-The four services in `compose.prebuilt.yaml` ship as prebuilt Docker
+The four services in `compose.haskell.services.prebuilt.yaml` ship as prebuilt Docker
 images from the public `orenishdocker/*` account. Three of them
 (`parsers`, `codegen`, `kbgen`) are Haskell/Yesod HTTP services; the
 fourth (`queryengine`) wraps SWI-Prolog. They are shipped prebuilt

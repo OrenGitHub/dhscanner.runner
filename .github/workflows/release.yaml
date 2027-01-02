@@ -38,9 +38,9 @@ jobs:
         {
           echo "## Services"
           echo
-          echo "prebuilt images ( \`compose/compose.prebuilt.yaml\` ) :"
+          echo "prebuilt images ( \`compose/compose.haskell.services.prebuilt.yaml\` ) :"
           echo
-          grep -o 'orenishdocker/[^[:space:]]*' compose/compose.prebuilt.yaml | sed 's/^/* `/; s/$/`/'
+          grep -o 'orenishdocker/[^[:space:]]*' compose/compose.haskell.services.prebuilt.yaml | sed 's/^/* `/; s/$/`/'
           echo
           echo "\`dhscanner.core\` : \`$(git ls-tree HEAD dhscanner.core | awk '{print $3}')\`"
           echo

@@ -1,5 +1,5 @@
 # Dev-only override for iterating on the parsers Haskell grammar from
-# source. The default `compose.prebuilt.yaml` points `parsers` at the
+# source. The default `compose.haskell.services.prebuilt.yaml` points `parsers` at the
 # published Dockerhub image ( `orenishdocker/dhscanner-parsers:<ver>-x64` )
 # which cannot be rebuilt locally. This override swaps in a local `build:`
 # directive pointing at the parsers service Dockerfile so edits to
