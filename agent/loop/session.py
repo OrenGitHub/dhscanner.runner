@@ -4,8 +4,8 @@ Discipline:
 
 * **One session per item.** Spawned by the outer loop every time a
   new item is popped. No context carries across sessions \u2014 that
-  invariant is enforced here by never caching an :class:`openai.OpenAI`
-  conversation across calls to :func:`run_item_session`.
+  invariant is enforced here by never caching a
+  :class:`agent.loop.llm.Conversation` across calls to :func:`run_item_session`.
 * **LLM has no queue visibility** (\u00a72.3). The system+user prompts
   bundle exactly four slots: static system prompt, KB pointer,
   the popped item + its findings history, the frozen digest snapshot.
@@ -29,7 +29,6 @@ import copy
 import dataclasses
 import json
 import logging
-import os
 import time
 import typing
 
@@ -37,6 +36,7 @@ import pydantic
 
 from agent.loop.kbapi import KbapiClient, KbapiError
 from agent.loop.ledger import DataflowLedger, LocationKey, first_location, location_key
+from agent.loop.llm import LlmError, start_conversation
 from agent.loop.types import (
     EndpointBucket,
     EndpointRef,
@@ -60,7 +60,7 @@ _log = logging.getLogger(__name__)
 DEFAULT_MODEL: typing.Final[str] = "gpt-5"
 DEFAULT_KBAPI_QUERY_BUDGET: typing.Final[int] = 5
 DEFAULT_WALL_CLOCK_SECONDS: typing.Final[float] = 180.0
-DEFAULT_OPENAI_TIMEOUT_SECONDS: typing.Final[float] = 60.0
+DEFAULT_LLM_TIMEOUT_SECONDS: typing.Final[float] = 60.0
 DEFAULT_ENQUEUE_BUDGET: typing.Final[int] = 10
 # How many history records to show the LLM in the user prompt. Older
 # records are summarised to keep the prompt bounded; the full
@@ -282,38 +282,35 @@ _TAG_CONTENTS_DOC: typing.Final[str] = (
 )
 
 
-def _kbapi_tool_schema(allowed_tags: tuple[str, ...]) -> dict[str, typing.Any]:
+def _kbapi_tool(allowed_tags: tuple[str, ...]) -> dict[str, typing.Any]:
     return {
-        "type": "function",
-        "function": {
-            "name": KBAPI_TOOL_NAME,
-            "description": (
-                "Fire one query against the dhscanner knowledge base. Returns "
-                "the queryengine's JSON reply verbatim. Use evidence-level "
-                "queries (SelectControlFlowReachableSinks, SelectDataFlowPath, ...) \u2014 "
-                "the KB does not pre-bake verdicts.\n\n"
-                + _TAG_CONTENTS_DOC
-            ),
-            "parameters": {
-                "type": "object",
-                "additionalProperties": False,
-                "properties": {
-                    "tag": {
-                        "type": "string",
-                        "enum": list(allowed_tags),
-                        "description": "The kbapi Query tag.",
-                    },
-                    "contents": {
-                        "type": "object",
-                        "description": (
-                            "Tag-specific payload. Field names are Haskell "
-                            "record selectors verbatim \u2014 see the main "
-                            "tool description for the per-tag schema."
-                        ),
-                    },
+        "name": KBAPI_TOOL_NAME,
+        "description": (
+            "Fire one query against the dhscanner knowledge base. Returns "
+            "the queryengine's JSON reply verbatim. Use evidence-level "
+            "queries (SelectControlFlowReachableSinks, SelectDataFlowPath, ...) \u2014 "
+            "the KB does not pre-bake verdicts.\n\n"
+            + _TAG_CONTENTS_DOC
+        ),
+        "parameters": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "tag": {
+                    "type": "string",
+                    "enum": list(allowed_tags),
+                    "description": "The kbapi Query tag.",
                 },
-                "required": ["tag", "contents"],
+                "contents": {
+                    "type": "object",
+                    "description": (
+                        "Tag-specific payload. Field names are Haskell "
+                        "record selectors verbatim \u2014 see the main "
+                        "tool description for the per-tag schema."
+                    ),
+                },
             },
+            "required": ["tag", "contents"],
         },
     }
 
@@ -406,7 +403,7 @@ def run_item_session(  # pylint: disable=too-many-arguments,too-many-locals,too-
     kbapi_query_budget: int = DEFAULT_KBAPI_QUERY_BUDGET,
     enqueue_budget: int = DEFAULT_ENQUEUE_BUDGET,
     wall_clock_seconds: float = DEFAULT_WALL_CLOCK_SECONDS,
-    openai_timeout_seconds: float = DEFAULT_OPENAI_TIMEOUT_SECONDS,
+    llm_timeout_seconds: float = DEFAULT_LLM_TIMEOUT_SECONDS,
     trace_hook: typing.Optional[SessionTraceHook] = None,
     ledger: typing.Optional[DataflowLedger] = None,
 ) -> SessionResult:
@@ -414,35 +411,27 @@ def run_item_session(  # pylint: disable=too-many-arguments,too-many-locals,too-
 
     See the module docstring for the contract. Return value is
     always a :class:`SessionResult` \u2014 we never raise out of this
-    function. A broken OpenAI reply, a kbapi failure mid-session, a
+    function. A broken LLM reply, a kbapi failure mid-session, a
     budget overrun: all collapse to a synthetic ``inconclusive``.
     """
-    # Lazy import so `import agent.loop` stays cheap and so the
-    # package is tolerant of a missing `openai` extra (same style
-    # launcher.py uses).
-    # pylint: disable=import-outside-toplevel
-    try:
-        from openai import OpenAI
-    except ImportError:
-        return _synthetic_inconclusive(
-            reason=(
-                "openai SDK not installed; cannot run a fresh LLM session. "
-                "Run: pip install -r requirements.txt"
-            ),
-        )
-
     hook: SessionTraceHook = trace_hook or _NullHook()
-    client = OpenAI(timeout=openai_timeout_seconds)
 
     system = SYSTEM_PROMPT.format(
         kbapi_budget=kbapi_query_budget,
         enqueue_budget=enqueue_budget,
     )
     user = _build_user_prompt(endpoint, history, digest_snapshot, ledger)
-    messages: list[dict[str, typing.Any]] = [
-        {"role": "system", "content": system},
-        {"role": "user", "content": user},
-    ]
+    try:
+        conversation = start_conversation(
+            model=model,
+            system=system,
+            user=user,
+            tool=_kbapi_tool(_ALLOWED_TAGS),
+            reply_schema=_llm_response_schema(),
+            timeout_seconds=llm_timeout_seconds,
+        )
+    except LlmError as exc:
+        return _synthetic_inconclusive(reason=f"cannot run a fresh LLM session : {exc}")
 
     kb_queries: list[dict[str, typing.Any]] = []
     kb_responses: list[dict[str, typing.Any]] = []
@@ -461,13 +450,11 @@ def run_item_session(  # pylint: disable=too-many-arguments,too-many-locals,too-
     if ledger is not None:
         _collect_locations(ledger.replies(), known_locations)
 
-    response_format = _llm_response_format()
-    tool_schema = _kbapi_tool_schema(_ALLOWED_TAGS)
     started = time.monotonic()
 
-    # Hard cap on OpenAI rounds. Each tool-emitting round advances by
+    # Hard cap on LLM rounds. Each tool-emitting round advances by
     # one; add +2 for the eventual budget-exhausted no-tools round
-    # plus a safety margin. If OpenAI starts spinning on tool calls
+    # plus a safety margin. If the model starts spinning on tool calls
     # forever (shouldn't happen under structured output + budget),
     # we land here instead of looping.
     max_rounds = kbapi_query_budget + 3
@@ -486,55 +473,36 @@ def run_item_session(  # pylint: disable=too-many-arguments,too-many-locals,too-
                 timed_out=True,
             )
 
-        budget_exhausted = budget_used >= kbapi_query_budget
-        kwargs: dict[str, typing.Any] = {
-            "model": model,
-            "messages": messages,
-            "response_format": response_format,
-        }
-        if not budget_exhausted:
-            kwargs["tools"] = [tool_schema]
-
         try:
-            resp = client.chat.completions.create(  # type: ignore[call-overload]
-                **kwargs,
-            )
-        except Exception as exc:  # pylint: disable=broad-except
-            _log.warning("openai call failed round=%d: %s", round_index, exc)
+            turn = conversation.next_turn(allow_tools=budget_used < kbapi_query_budget)
+        except LlmError as exc:
+            _log.warning("llm call failed round=%d: %s", round_index, exc)
             return _finalize_forced(
                 kb_queries, kb_responses, budget_used, started,
-                reason=f"openai call failed: {exc}",
+                reason=str(exc),
             )
-
-        msg = resp.choices[0].message
-        tool_calls = getattr(msg, "tool_calls", None) or []
 
         # Emit the per-round trace event BEFORE any tool-call processing
         # so an auditor reads: `llm_round` (what the model said / asked
         # for this turn) -> `kbapi_call`/`kbapi_reply` pairs (the KB
         # ping-pong) -> next `llm_round` or final `llm_verdict`. The
         # token counts price the run ( cached prompt tokens cost 1/10 ).
-        usage = _usage_counts(getattr(resp, "usage", None))
         hook.llm_round(
             round_index + 1,
-            content=msg.content or "",
-            finish_reason=getattr(resp.choices[0], "finish_reason", None),
+            content=turn.content,
+            finish_reason=turn.finish_reason,
             # Raw arguments string (NOT json.loads'd) so malformed-JSON
             # tool_calls are visible in the trace even when the session
             # rejects them below without a matching `kbapi_call` event.
             tool_calls=[
-                {
-                    "id": tc.id,
-                    "name": tc.function.name,
-                    "arguments": tc.function.arguments,
-                }
-                for tc in tool_calls
+                {"id": tc.id, "name": tc.name, "arguments": tc.arguments}
+                for tc in turn.tool_calls
             ],
-            usage=usage,
+            usage=turn.usage,
         )
 
-        if not tool_calls:
-            parsed = _parse_llm_response(msg.content or "{}")
+        if not turn.tool_calls:
+            parsed = _parse_llm_response(turn.content or "{}")
             if parsed is None:
                 return _finalize_forced(
                     kb_queries, kb_responses, budget_used, started,
@@ -551,71 +519,28 @@ def run_item_session(  # pylint: disable=too-many-arguments,too-many-locals,too-
                 wall_clock_seconds=time.monotonic() - started,
             )
 
-        # Replay the assistant turn before issuing tool replies \u2014 OpenAI
-        # requires each `role=tool` message to point back at a prior
-        # assistant tool_call id.
-        messages.append({
-            "role": "assistant",
-            "content": msg.content or "",
-            "tool_calls": [
-                {
-                    "id": tc.id,
-                    "type": "function",
-                    "function": {
-                        "name": tc.function.name,
-                        "arguments": tc.function.arguments,
-                    },
-                }
-                for tc in tool_calls
-            ],
-        })
-
-        for tc in tool_calls:
+        for tc in turn.tool_calls:
             if budget_used >= kbapi_query_budget:
                 # Model tried to overrun its budget. Report the
                 # rejection as a tool-side error and keep going so
                 # the model can commit a verdict with what it has.
-                messages.append({
-                    "role": "tool",
-                    "tool_call_id": tc.id,
-                    "content": json.dumps({
-                        "error": "kbapi query budget exhausted; commit a verdict now",
-                    }),
-                })
+                conversation.add_tool_result(tc.id, json.dumps({"error": "kbapi query budget exhausted; commit a verdict now"}))
                 continue
 
-            name = tc.function.name
-            raw_args = tc.function.arguments or "{}"
+            name = tc.name
+            raw_args = tc.arguments or "{}"
             if name != KBAPI_TOOL_NAME:
-                messages.append({
-                    "role": "tool",
-                    "tool_call_id": tc.id,
-                    "content": json.dumps({
-                        "error": f"unknown tool: {name!r}",
-                    }),
-                })
+                conversation.add_tool_result(tc.id, json.dumps({"error": f"unknown tool: {name!r}"}))
                 continue
             try:
                 args = json.loads(raw_args)
             except json.JSONDecodeError as exc:
-                messages.append({
-                    "role": "tool",
-                    "tool_call_id": tc.id,
-                    "content": json.dumps({
-                        "error": f"malformed JSON arguments: {exc}",
-                    }),
-                })
+                conversation.add_tool_result(tc.id, json.dumps({"error": f"malformed JSON arguments: {exc}"}))
                 continue
             tag = args.get("tag")
             contents = args.get("contents") or {}
             if tag not in _ALLOWED_TAGS or not isinstance(contents, dict):
-                messages.append({
-                    "role": "tool",
-                    "tool_call_id": tc.id,
-                    "content": json.dumps({
-                        "error": "tag must be in the allowed set + contents must be a JSON object",
-                    }),
-                })
+                conversation.add_tool_result(tc.id, json.dumps({"error": "tag must be in the allowed set + contents must be a JSON object"}))
                 continue
 
             contents = _snap_locations(contents, known_locations)
@@ -624,13 +549,7 @@ def run_item_session(  # pylint: disable=too-many-arguments,too-many-locals,too-
                 # The wall clock is checked per kbapi call, not only per
                 # round : one round asked 6 dataflow queries, each one a
                 # qe timeout, and the "180 s" session ran ~10 min.
-                messages.append({
-                    "role": "tool",
-                    "tool_call_id": tc.id,
-                    "content": json.dumps({
-                        "error": "session wall clock exhausted; query not run",
-                    }),
-                })
+                conversation.add_tool_result(tc.id, json.dumps({"error": "session wall clock exhausted; query not run"}))
                 continue
             query_payload = {"tag": tag, "contents": contents}
             call_seq += 1
@@ -651,17 +570,13 @@ def run_item_session(  # pylint: disable=too-many-arguments,too-many-locals,too-
             _collect_locations(reply, known_locations)
             hook.kbapi_reply(call_seq, reply)
             kb_responses.append(reply)
-            messages.append({
-                "role": "tool",
-                "tool_call_id": tc.id,
-                "content": json.dumps(reply),
-            })
+            conversation.add_tool_result(tc.id, json.dumps(reply))
 
     # Fell out of the loop without a final reply \u2014 force inconclusive.
     return _finalize_forced(
         kb_queries, kb_responses, budget_used, started,
         reason=(
-            f"OpenAI session exceeded {max_rounds} rounds without a verdict; "
+            f"LLM session exceeded {max_rounds} rounds without a verdict; "
             "re-enqueue at back."
         ),
     )
@@ -1090,25 +1005,8 @@ def _short_location(location: dict[str, typing.Any]) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _usage_counts(usage: typing.Any) -> dict[str, int]:
-    """The token counts of one chat completion, by the trace's names. Kept
-    defensive : any field may be missing ( older SDKs, other models )."""
-    fields = {
-        "prompt_tokens": (usage, "prompt_tokens"),
-        "cached_tokens": (getattr(usage, "prompt_tokens_details", None), "cached_tokens"),
-        "completion_tokens": (usage, "completion_tokens"),
-        "reasoning_tokens": (getattr(usage, "completion_tokens_details", None), "reasoning_tokens"),
-    }
-    counts: dict[str, int] = {}
-    for name, (owner, attr) in fields.items():
-        value = getattr(owner, attr, None)
-        if isinstance(value, int):
-            counts[name] = value
-    return counts
-
-
-def _llm_response_format() -> dict[str, typing.Any]:
-    """Pin down the response_format schema from the Pydantic model.
+def _llm_response_schema() -> dict[str, typing.Any]:
+    """The JSON schema of the final reply, from the Pydantic model.
 
     OpenAI's structured-output mode requires a JSON schema object
     with a top-level ``name`` + ``schema``. We derive both from
@@ -1129,14 +1027,7 @@ def _llm_response_format() -> dict[str, typing.Any]:
     if isinstance(defs, dict) and defs:
         _inline_defs(schema, defs)
     _tighten_schema(schema)
-    return {
-        "type": "json_schema",
-        "json_schema": {
-            "name": "LlmResponse",
-            "schema": schema,
-            "strict": True,
-        },
-    }
+    return schema
 
 
 def _inline_defs(schema: dict[str, typing.Any], defs: dict[str, typing.Any]) -> None:
@@ -1325,14 +1216,3 @@ def _finalize_forced(
         wall_clock_seconds=time.monotonic() - started,
         forced_inconclusive=True,
     )
-
-
-# ---------------------------------------------------------------------------
-# A tiny convenience for CLI callers that forgot to export the API key.
-# ---------------------------------------------------------------------------
-
-
-def openai_api_key_present() -> bool:
-    """Cheap pre-flight: refuse to start the loop if there's no key."""
-    key = os.environ.get("OPENAI_API_KEY")
-    return bool(key and key.strip())

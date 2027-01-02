@@ -36,18 +36,19 @@ from agent.loop.kbapi import (
     KbapiClient,
 )
 from agent.loop.ledger import DataflowLedger
+from agent.loop.llm import missing_credentials
 from agent.loop.queue import TwoLaneDeque
+from agent.loop.sarif import Finding
 from agent.loop.seeder import seed_initial_queue, select_endpoints
 from agent.loop.session import (
     DEFAULT_ENQUEUE_BUDGET,
     DEFAULT_KBAPI_QUERY_BUDGET,
     DEFAULT_MODEL,
-    DEFAULT_OPENAI_TIMEOUT_SECONDS,
+    DEFAULT_LLM_TIMEOUT_SECONDS,
     DEFAULT_DATAFLOW_CHECK_MAX_NUM_PAIRS,
     DEFAULT_WALL_CLOCK_SECONDS,
     DEFAULT_ZERO_SINKS_MAX_NUM_HOPS,
     SessionResult,
-    openai_api_key_present,
     run_access_check,
     run_dataflow_check,
     run_item_session,
@@ -85,7 +86,7 @@ class ScanConfig:
     kbapi_query_budget: int = DEFAULT_KBAPI_QUERY_BUDGET
     enqueue_budget: int = DEFAULT_ENQUEUE_BUDGET
     wall_clock_per_session_s: float = DEFAULT_WALL_CLOCK_SECONDS
-    openai_timeout_s: float = DEFAULT_OPENAI_TIMEOUT_SECONDS
+    llm_timeout_s: float = DEFAULT_LLM_TIMEOUT_SECONDS
     # Hard caps so even a runaway queue cannot burn forever. Set to
     # ``None`` to disable.
     max_items: typing.Optional[int] = None
@@ -131,6 +132,9 @@ class ScanResult:
     no_dataflow: int = 0
     # Items settled access checked, without an LLM session.
     access_checked: int = 0
+    # The dataflow paths of the endpoints whose last verdict is `suspicious`
+    # ( written as SARIF, agent/loop/sarif.py ).
+    findings: list[Finding] = dataclasses.field(default_factory=list)
     # Agents that crashed ( agent/loop/parallel.py ) : their items are missing.
     failed_agents: int = 0
 
@@ -156,12 +160,11 @@ def _retry_forced(
         queue.requeue_back(endpoint)
 
 
-def require_openai_api_key() -> None:
-    if not openai_api_key_present():
-        raise RuntimeError(
-            "OPENAI_API_KEY not set in the environment; cannot run fresh LLM "
-            "sessions. Export it or load it from a .env file first."
-        )
+def require_llm_credentials(model: str) -> None:
+    """Refuse to start a scan whose LLM sessions would all fail."""
+    missing = missing_credentials(model)
+    if missing is not None:
+        raise RuntimeError(f"cannot run fresh LLM sessions : {missing}")
 
 
 def run_scan(config: ScanConfig) -> ScanResult:  # pylint: disable=too-many-locals
@@ -170,7 +173,7 @@ def run_scan(config: ScanConfig) -> ScanResult:  # pylint: disable=too-many-loca
     The function is intentionally boring: every meaningful decision
     is isolated in a helper. The body reads as the \u00a74.6 ritual.
     """
-    require_openai_api_key()
+    require_llm_credentials(config.model)
 
     kbapi = KbapiClient(
         config.kb_location,
@@ -267,6 +270,8 @@ def _drive(  # pylint: disable=too-many-arguments,too-many-locals,too-many-branc
     # items settled by a pre-check, without an LLM session
     prechecked = {"zero_sinks": 0, "no_dataflow": 0, "access_checked": 0}
     verdict_counts: dict[Verdict, int] = {v: 0 for v in Verdict}
+    # by endpoint id : a later verdict on the same endpoint replaces it
+    suspicious: dict[str, list[Finding]] = {}
 
     while True:
         if config.max_items is not None and item_id >= config.max_items:
@@ -335,7 +340,7 @@ def _drive(  # pylint: disable=too-many-arguments,too-many-locals,too-many-branc
                 kbapi_query_budget=config.kbapi_query_budget,
                 enqueue_budget=config.enqueue_budget,
                 wall_clock_seconds=config.wall_clock_per_session_s,
-                openai_timeout_seconds=config.openai_timeout_s,
+                llm_timeout_seconds=config.llm_timeout_s,
                 trace_hook=hook,
                 ledger=ledger,
             )
@@ -345,6 +350,7 @@ def _drive(  # pylint: disable=too-many-arguments,too-many-locals,too-many-branc
         record = _record_from_session(item_id, session_result)
         findings.append_session(endpoint, record)
         verdict_counts[session_result.response.verdict] += 1
+        suspicious[endpoint.endpoint_id] = _findings_of(endpoint, session_result, ledger)
 
         _reify_enqueues(
             queue=queue,
@@ -387,7 +393,21 @@ def _drive(  # pylint: disable=too-many-arguments,too-many-locals,too-many-branc
         zero_sinks=prechecked["zero_sinks"],
         no_dataflow=prechecked["no_dataflow"],
         access_checked=prechecked["access_checked"],
+        findings=[finding for found in suspicious.values() for finding in found],
     )
+
+
+def _findings_of(endpoint: EndpointRef, result: SessionResult, ledger: DataflowLedger) -> list[Finding]:
+    """One finding per dataflow path of a ``suspicious`` endpoint."""
+    if result.response.verdict is not Verdict.SUSPICIOUS:
+        return []
+    flows = ledger.found_flows()
+    if not flows:
+        _log.warning("%s is suspicious, with no dataflow path : not in the SARIF", endpoint.endpoint_id)
+    return [
+        Finding(endpoint_id=endpoint.endpoint_id, reason=result.response.reason_for_verdict, flow=flow)
+        for flow in flows
+    ]
 
 
 def _trace_precheck_verdict(trace: ScanTrace, item_id: int, result: SessionResult) -> str:

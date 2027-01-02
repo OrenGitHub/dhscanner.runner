@@ -16,7 +16,7 @@ import sys
 import typing
 
 from agent.loop.kbapi import KbapiClient
-from agent.loop.loop import ScanConfig, ScanResult, require_openai_api_key, run_scan, seed_endpoints
+from agent.loop.loop import ScanConfig, ScanResult, require_llm_credentials, run_scan, seed_endpoints
 from agent.loop.trace import default_trace_root
 from agent.loop.types import Verdict
 
@@ -38,7 +38,7 @@ def run_parallel_scan(config: ScanConfig, num_agents: int = DEFAULT_NUM_AGENTS) 
     if num_agents == 1:
         return run_scan(config)
 
-    require_openai_api_key()
+    require_llm_credentials(config.model)
     kbapi = KbapiClient(
         config.kb_location,
         url=config.kbapi_url,
@@ -111,5 +111,6 @@ def _add(total: ScanResult, result: ScanResult) -> None:
     total.zero_sinks += result.zero_sinks
     total.no_dataflow += result.no_dataflow
     total.access_checked += result.access_checked
+    total.findings += result.findings
     for verdict, count in result.verdict_counts.items():
         total.verdict_counts[verdict] += count

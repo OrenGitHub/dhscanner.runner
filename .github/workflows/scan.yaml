@@ -1,0 +1,125 @@
+name: scan
+
+# Scan a repo with known, published vulnerabilities : build the knowledge
+# base of the whole repo, run the agent loop with Claude, and check
+# that the SARIF holds each known finding, its whole dataflow path included.
+# First on the vulnerable endpoints only ( minutes ), then on all of them.
+#
+# No API key is stored anywhere : the job proves to Claude which repo it
+# runs in ( id-token: write ), and gets a short lived token. The ids below
+# are repo variables, not secrets.
+#
+# Only published vulnerabilities belong here : this repo's logs and
+# artifacts are public. The full loop may flag something nobody reported
+# yet, so its findings are never printed nor uploaded, only counted.
+
+on:
+  pull_request:
+    branches: [ main ]
+
+permissions:
+  contents: read
+  id-token: write
+
+# a new push to the PR stops the scan of the previous one
+concurrency:
+  group: scan-${{ github.head_ref }}
+  cancel-in-progress: true
+
+jobs:
+  nopcommerce:
+    # a fork's PR gets no Claude token
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      MODEL: claude-opus-5-6
+      ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
+      ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
+      ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}
+
+    steps:
+      - name: checkout repo with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: install dependencies
+        run: pip install -r requirements.txt
+
+      - name: say hello to Claude ( fail here, not after the scan )
+        run: |
+          python - <<'EOF'
+          import os
+          from agent.loop.llm import start_conversation
+          turn = start_conversation(
+              model=os.environ["MODEL"],
+              system="Reply in JSON.",
+              user="Say hello.",
+              tool={"name": "unused", "description": "Never call this.", "parameters": {"type": "object", "properties": {}}},
+              reply_schema={"type": "object", "properties": {"hello": {"type": "string"}}, "required": ["hello"], "additionalProperties": False},
+              timeout_seconds=60,
+          ).next_turn(allow_tools=False)
+          print(turn.content, turn.usage)
+          EOF
+
+      - name: start dhscanner
+        run: docker compose -f prebuilt.yaml up -d
+
+      - name: wait for dhscanner to be ready
+        run: |
+          for i in {1..60}; do
+            if curl -s -o /dev/null http://127.0.0.1:8000/; then
+              echo "server is ready !"
+              exit 0
+            fi
+            echo "waiting for server ..."
+            sleep 2
+          done
+          exit 1
+
+      - name: create the knowledge base
+        run: |
+          # A commit before the fixes of two published issues,
+          # nopSolutions/nopCommerce #8469 and #8506.
+          git init -q nopcommerce-src
+          git -C nopcommerce-src fetch -q --depth 1 https://github.com/nopSolutions/nopCommerce.git f5ec7722833802ae06a715c4a970a745fb80059f
+          git -C nopcommerce-src checkout -q FETCH_HEAD
+          python -m cli run --create_knowledge_base_from ./nopcommerce-src/src --ignore_testing_code true 2>&1 | tee scan.log
+          kb_path=$(awk -F 'kb filename: ' 'NF>1{print $2}' scan.log | awk '{print $1}' | tail -n 1)
+          if [ -z "$kb_path" ]; then
+            echo "could not extract kb filename from scan log"
+            exit 1
+          fi
+          echo "kb_path=$kb_path" >> "$GITHUB_ENV"
+          # the same code gives the same knowledge base, byte for byte
+          docker compose -f prebuilt.yaml cp "queryengine:$kb_path" ./kb.pl
+          sha256sum kb.pl
+          rm -f kb.pl
+
+      - name: run the agent loop on the vulnerable endpoints
+        run: |
+          controllers=Presentation/Nop.Web/Areas/Admin/Controllers
+          python -m agent.loop --use_kb "$kb_path" --model "$MODEL" --num-agents 3 --save_sarif_to known.sarif -v --endpoints \
+            "$controllers/SettingController.cs:1830" \
+            "$controllers/ProductController.cs:2315" \
+            "$controllers/ProductController.cs:2402"
+
+      - name: assert the known findings are in the SARIF
+        run: python tests/sarif/assert_contains.py tests/expected/sarif/nopcommerce.sarif known.sarif
+
+      - name: run the agent loop on every endpoint
+        run: |
+          # the log names the endpoints : keep it here, print the summary
+          status=0
+          python -m agent.loop --use_kb "$kb_path" --model "$MODEL" --num-agents 4 --save_sarif_to full.sarif > full.log 2>&1 || status=$?
+          sed -n '/^scan complete/,$p' full.log
+          exit $status
+
+      - name: assert the known findings are in the full SARIF
+        run: python tests/sarif/assert_contains.py tests/expected/sarif/nopcommerce.sarif full.sarif

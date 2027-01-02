@@ -19,11 +19,12 @@ import sys
 from agent.loop.kbapi import DEFAULT_QUERY_TIMEOUT_SECONDS, DEFAULT_SEED_QUERY_TIMEOUT_SECONDS
 from agent.loop.loop import ScanConfig
 from agent.loop.parallel import DEFAULT_NUM_AGENTS, MAX_NUM_AGENTS, run_parallel_scan
+from agent.loop.sarif import write_sarif
 from agent.loop.session import (
     DEFAULT_DATAFLOW_CHECK_MAX_NUM_PAIRS,
     DEFAULT_ENQUEUE_BUDGET,
     DEFAULT_KBAPI_QUERY_BUDGET,
-    DEFAULT_OPENAI_TIMEOUT_SECONDS,
+    DEFAULT_LLM_TIMEOUT_SECONDS,
     DEFAULT_WALL_CLOCK_SECONDS,
     DEFAULT_ZERO_SINKS_MAX_NUM_HOPS,
 )
@@ -84,8 +85,9 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="MODEL",
         help=(
-            "OpenAI chat model (default: $OPENAI_MODEL or "
-            f"{_DEFAULT_MODEL_FALLBACK!r}); passed to every fresh session."
+            "chat model of every fresh session : a claude-* name runs on "
+            "Claude, any other on OpenAI (default: $OPENAI_MODEL or "
+            f"{_DEFAULT_MODEL_FALLBACK!r})"
         ),
     )
     parser.add_argument(
@@ -119,11 +121,12 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--llm-timeout-s",
         "--openai-timeout-s",
         type=_positive_float,
-        default=DEFAULT_OPENAI_TIMEOUT_SECONDS,
+        default=DEFAULT_LLM_TIMEOUT_SECONDS,
         metavar="SECONDS",
-        help="per-openai-call timeout, within the per-session wall clock",
+        help="per-LLM-call timeout, within the per-session wall clock",
     )
     parser.add_argument(
         "--num-agents",
@@ -235,6 +238,16 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--save_sarif_to",
+        type=pathlib.Path,
+        default=None,
+        metavar="FILE",
+        help=(
+            "write every dataflow path of a `suspicious` endpoint to this "
+            "SARIF file (default: <trace root>/findings.sarif)"
+        ),
+    )
+    parser.add_argument(
         "--verbose",
         "-v",
         action="count",
@@ -316,7 +329,7 @@ def main(argv: list[str] | None = None) -> int:
         kbapi_query_budget=args.kbapi_query_budget,
         enqueue_budget=args.enqueue_budget,
         wall_clock_per_session_s=args.wall_clock_per_session_s,
-        openai_timeout_s=args.openai_timeout_s,
+        llm_timeout_s=args.llm_timeout_s,
         max_items=args.max_items,
         max_wall_clock_s=args.max_wall_clock_s,
         random_order=args.use_random_endpoints_order,
@@ -335,6 +348,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
+    sarif_path = args.save_sarif_to or result.trace_root / "findings.sarif"
+    num_results = write_sarif(result.findings, sarif_path)
+
     print("scan complete")
     print(f"  items processed    : {result.items_processed}")
     print(f"  0 sinks ( no LLM ) : {result.zero_sinks}")
@@ -342,6 +358,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"  checked ( no LLM ) : {result.access_checked}")
     print(f"  queue remaining    : {result.queue_remaining}")
     print(f"  trace root         : {result.trace_root}")
+    print(f"  sarif results      : {num_results} ( {sarif_path} )")
     for verdict, count in sorted(result.verdict_counts.items(), key=lambda kv: kv[0].value):
         print(f"  verdict[{verdict.value:<13}]: {count}")
     if result.failed_agents:

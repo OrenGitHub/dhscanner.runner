@@ -1,5 +1,6 @@
 aiofiles
 aiohttp
+anthropic
 openai
 python-dotenv
 requests
